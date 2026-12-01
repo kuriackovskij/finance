@@ -20,7 +20,10 @@ INPUT FILES:
            from CGT — they are income and must be reported separately.
 
 Irish CGT rules applied:
-  - CGT rate: 33%
+  - CGT rate: 33% for disposals up to and including 7 October 2026,
+               31% for disposals after 7 October 2026 (by Closed/Sold Date)
+  - Losses and the annual exemption are set against gains taxed at the
+    higher rate first (most beneficial allocation)
   - Annual personal exemption: €1,270
   - Gain = Proceeds (EUR) − Cost Basis (EUR)
   - Tax = max(0, Total Gain − Exemption) × CGT Rate
@@ -41,7 +44,9 @@ import urllib.request
 import json
 
 # ── USER CONFIGURABLE ────────────────────────────────────────────────────────
-CGT_RATE = 0.33           # Capital Gains Tax rate (33%)
+CGT_RATE = 0.33           # Capital Gains Tax rate (33%) — disposals up to RATE_CHANGE_DATE
+CGT_RATE_NEW = 0.31       # Capital Gains Tax rate (31%) — disposals after RATE_CHANGE_DATE
+RATE_CHANGE_DATE = datetime(2026, 10, 7)  # Last disposal date taxed at CGT_RATE
 ANNUAL_EXEMPTION = 1270.0  # Annual personal exemption in EUR (€1,270)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -60,6 +65,11 @@ class Colors:
     CYAN = "\033[96m"
     WHITE = "\033[97m"
     UNDERLINE = "\033[4m"
+
+
+def cgt_rate_for(closed_date: datetime) -> float:
+    """CGT rate applicable to a disposal on the given date."""
+    return CGT_RATE_NEW if closed_date > RATE_CHANGE_DATE else CGT_RATE
 
 
 def color_gain_loss(gain_pct: float) -> str:
@@ -266,7 +276,8 @@ def print_header(schwab_files: list, revolut_files: list):
         print(f"{Colors.DIM}  Schwab:     {os.path.basename(f)}{Colors.RESET}")
     for f in revolut_files:
         print(f"{Colors.DIM}  Revolut:    {os.path.basename(f)}{Colors.RESET}")
-    print(f"{Colors.DIM}  CGT Rate:   {CGT_RATE*100:.0f}%   |   Annual Exemption: €{ANNUAL_EXEMPTION:,.2f}{Colors.RESET}")
+    print(f"{Colors.DIM}  CGT Rate:   {CGT_RATE*100:.0f}% (disposals to {RATE_CHANGE_DATE:%d %b %Y}), "
+          f"{CGT_RATE_NEW*100:.0f}% (after)   |   Annual Exemption: €{ANNUAL_EXEMPTION:,.2f}{Colors.RESET}")
     print(f"{Colors.DIM}  FX Source:  European Central Bank (ECB) — USD→EUR daily reference rate{Colors.RESET}")
     print(f"{Colors.DIM}  FX@Closed   EUR per 1 USD on the Closed/Sold Date  → applied to Proceeds{Colors.RESET}")
     print(f"{Colors.DIM}  FX@Opened   EUR per 1 USD on the Opened/Acquired Date  → applied to Cost Basis{Colors.RESET}")
@@ -321,6 +332,7 @@ def process_symbol_group(symbol: str, txns: list, fx_cache: dict) -> tuple:
         proceeds_eur = txn["proceeds_usd"] * fx_closed
         cost_eur = txn["cost_basis_usd"] * fx_opened
         gain_eur = proceeds_eur - cost_eur
+        txn["gain_eur"] = gain_eur
         gain_pct_eur = (gain_eur / cost_eur * 100) if cost_eur != 0 else 0.0
         gain_pct_usd = txn["gain_loss_pct"]
 
@@ -380,6 +392,7 @@ def print_summary(
     revolut_eur: tuple,
     total_eur: tuple,
     dividend_count: int,
+    all_txns: list,
 ):
     lw, vw = 40, 15
 
@@ -418,19 +431,47 @@ def print_summary(
 
     print(f"\n  {Colors.DIM}{'─' * 60}{Colors.RESET}")
 
-    taxable = max(0.0, total_gain_eur - ANNUAL_EXEMPTION) if total_gain_eur > 0 else 0.0
-    cgt = taxable * CGT_RATE
+    # Split gains by applicable rate; pool losses. Losses then the exemption
+    # are set against higher-rate gains first, then the remaining buckets.
+    gains_by_rate: dict = {}
+    total_losses = 0.0
+    for txn in all_txns:
+        g = txn["gain_eur"]
+        if g >= 0:
+            rate = cgt_rate_for(txn["closed_date"])
+            gains_by_rate[rate] = gains_by_rate.get(rate, 0.0) + g
+        else:
+            total_losses += -g
+
+    relief = total_losses + ANNUAL_EXEMPTION
+    taxable_by_rate = {}
+    for rate in sorted(gains_by_rate, reverse=True):
+        used = min(relief, gains_by_rate[rate])
+        relief -= used
+        taxable_by_rate[rate] = gains_by_rate[rate] - used
+
+    taxable = sum(taxable_by_rate.values())
+    cgt = sum(t * r for r, t in taxable_by_rate.items())
     net = total_proceeds_eur - cgt
 
     print(f"  {Colors.BOLD}{'Annual Exemption:':<{lw}}{Colors.RESET}"
           f"{Colors.WHITE}€{ANNUAL_EXEMPTION:>{vw},.2f}{Colors.RESET}")
     print(f"  {Colors.BOLD}{'Taxable Gain (after exemption):':<{lw}}{Colors.RESET}"
           f"{Colors.WHITE}€{taxable:>{vw},.2f}{Colors.RESET}")
+    for rate in sorted(taxable_by_rate, reverse=True):
+        period = (f"to {RATE_CHANGE_DATE:%d %b %Y}" if rate == CGT_RATE
+                  else f"after {RATE_CHANGE_DATE:%d %b %Y}")
+        label = f"  @ {rate*100:.0f}% (disposals {period}):"
+        print(f"  {Colors.DIM}{label:<{lw}}€{taxable_by_rate[rate]:>{vw},.2f}{Colors.RESET}")
 
     print(f"\n  {Colors.DIM}{'─' * 60}{Colors.RESET}")
 
-    print(f"  {Colors.BOLD}{Colors.RED}{'CGT Payable (' + f'{CGT_RATE*100:.0f}%' + '):':<{lw}}{Colors.RESET}"
-          f"{Colors.RED}€{cgt:>{vw},.2f}{Colors.RESET}")
+    for rate in sorted(taxable_by_rate, reverse=True):
+        print(f"  {Colors.BOLD}{Colors.RED}{'CGT Payable (' + f'{rate*100:.0f}%' + '):':<{lw}}{Colors.RESET}"
+              f"{Colors.RED}€{taxable_by_rate[rate] * rate:>{vw},.2f}{Colors.RESET}")
+    if len(taxable_by_rate) != 1:
+        print(f"  {Colors.BOLD}{Colors.RED}{'CGT Payable (total):':<{lw}}{Colors.RESET}"
+              f"{Colors.RED}€{cgt:>{vw},.2f}{Colors.RESET}")
 
     if dividend_count > 0:
         print(f"\n  {Colors.DIM}{'─' * 60}{Colors.RESET}")
@@ -574,6 +615,7 @@ def main():
             schwab_gain_eur + revolut_gain_eur,
         ),
         total_dividend_count,
+        all_txns,
     )
 
 
