@@ -1,0 +1,32 @@
+{
+  "name": "pulsewatch",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PulseWatch — self-hosted portfolio + watchlist tracker with AI analysis hand-off",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev:server": "node --watch --disable-warning=ExperimentalWarning server/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "node --disable-warning=ExperimentalWarning server/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "test": "node --disable-warning=ExperimentalWarning --test \"server/tests/*.test.ts\""
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.1",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "lightweight-charts": "^5.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

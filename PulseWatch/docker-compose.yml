@@ -1,0 +1,40 @@
+# PulseWatch — self-hosted portfolio & watchlist tracker
+#   docker compose up -d --build                      → web UI + API on https://<host-ip>:8443
+#   docker compose --profile agent up -d --build      → also start the reference Claude agent
+#
+# ALL data (database, settings, API keys, certificates, backups) is stored in the host folder ./data next to this
+# file (or PW_DATA_PATH). It survives rebuilds, "docker compose down", "down -v" and re-creating the container.
+# Back up or move PulseWatch by copying this whole folder including ./data.
+services:
+  pulsewatch:
+    build: .
+    image: pulsewatch:2
+    container_name: pulsewatch
+    restart: unless-stopped
+    ports:
+      - "${PW_PUBLISH_PORT:-8443}:8443"     # binds all interfaces → reachable from the LAN
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${PW_DATA_PATH:-./data}:/data       # host folder: SQLite DB, settings, certificates, backups
+
+  agent:
+    profiles: ["agent"]
+    build: ./agent
+    image: pulsewatch-agent:1
+    container_name: pulsewatch-agent
+    restart: unless-stopped
+    depends_on:
+      pulsewatch:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PULSEWATCH_URL: https://pulsewatch:8443
+      NODE_EXTRA_CA_CERTS: /data/certs/cert.pem   # trust PulseWatch's self-signed cert (and nothing else extra)
+    volumes:
+      - ${PW_DATA_PATH:-./data}:/data:ro    # only reads PulseWatch's certificate

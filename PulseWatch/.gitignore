@@ -1,0 +1,59 @@
+# ─────────────── Personal data: never commit ───────────────
+# Runtime data folder: SQLite DB (portfolio, transactions, watchlist, AI research), settings incl. Alpaca keys,
+# agent token, session secret, TLS private key, automatic backups
+data/
+backups/
+
+# Databases (any location)
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+*-journal
+
+# Broker / portfolio exports and spreadsheets (e.g. My Stocks Portfolio CSV)
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.ods
+*.numbers
+
+# Archives (the original app archive contained live data)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# PulseWatch v1 export used for the one-time migration (watchlist, alerts, research)
+seed/*.json
+
+# Secrets and environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# ─────────────── Build output and dependencies ───────────────
+node_modules/
+web/dist/
+dist-package/
+*.tsbuildinfo
+coverage/
+
+# ─────────────── OS, editor, tooling ───────────────
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+.vscode/
+.idea/
+.claude/settings.local.json

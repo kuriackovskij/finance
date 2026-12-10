@@ -1,0 +1,11 @@
+{
+  "name": "pulsewatch-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reference AInalyze agent for PulseWatch (Claude + web search)",
+  "engines": { "node": ">=24" },
+  "scripts": { "start": "node agent.ts", "once": "node agent.ts --once" },
+  "dependencies": { "@anthropic-ai/sdk": "^1.19.0" },
+  "devDependencies": { "@types/node": "^26.6.11", "typescript": "^7.0.2" }
+}

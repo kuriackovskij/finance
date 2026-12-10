@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+web/dist
+data
+.env
+*.zip
+*.csv
+.git
+agent/node_modules
+dist-package
+*.sqlite*
+*.db
