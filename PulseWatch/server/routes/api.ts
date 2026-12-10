@@ -1,7 +1,8 @@
+import crypto from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import fs from "node:fs";
 import { backupDatabase, db, getSetting, setSetting, tx } from "../db.ts";
-import { config } from "../config.ts";
+import { config, paths } from "../config.ts";
 import { bus, getClock, refreshNow, syncBars } from "../market/engine.ts";
 import { alpacaCredentials, alpacaIntraday, alpacaVerify, yahooIntraday, yahooSearch, tradingViewQuotes } from "../market/providers.ts";
 import { sessionOf } from "../market/clock.ts";
@@ -13,6 +14,10 @@ import { storageInfo } from "../storage.ts";
 import { analysisHistory, createJob, finishJob, getJob, jobView, listJobs, removeSymbolsFromJob } from "../ai/jobs.ts";
 import { agentToken, rotateAgentToken } from "../security.ts";
 import { importLegacy } from "../legacy.ts";
+import {
+  AGENTS, DEFAULT_SETUP, agentCommand, buildSetupScript, createLink, linkCommand, normalizeSetup, pasteCommand, readWatcherSource,
+  redeemLink, saveSetup, savedSetup, type AgentSetupConfig,
+} from "../agentSetup.ts";
 
 const SYMBOL_RE = /^[A-Z][A-Z0-9.-]{0,9}$/;
 
@@ -37,6 +42,20 @@ function cutoffFor(range: string) {
 }
 
 const intradayCache = new Map<string, { at: number; data: unknown }>();
+
+/**
+ * Addresses another machine (e.g. the AI agent host) can use: names from PW_TLS_HOSTS (they are in the certificate),
+ * with the port the browser used, which is the published port and differs from the container port behind Docker.
+ */
+function remoteAccess(hostHeader: string) {
+  const scheme = config.tls ? "https" : "http";
+  const [hostName, port = String(config.port)] = hostHeader.replace(/^\[|\]$/g, "").split(/:(?=\d+$)/);
+  const names = (process.env.PW_TLS_HOSTS || "").split(",").map(value => value.trim()).filter(Boolean);
+  if (!["localhost", "127.0.0.1"].includes(hostName) && !names.includes(hostName)) names.unshift(hostName);
+  let fingerprint: string | null = null;
+  try { fingerprint = new crypto.X509Certificate(fs.readFileSync(`${paths.certDir}/cert.pem`)).fingerprint256; } catch { /* TLS off or custom */ }
+  return { urls: names.map(name => `${scheme}://${name}:${port}`), certFingerprint: fingerprint, tlsHostsConfigured: names.length > 0 };
+}
 
 export async function apiRoutes(app: FastifyInstance) {
   // ───────────── state & live stream ─────────────
@@ -364,6 +383,44 @@ export async function apiRoutes(app: FastifyInstance) {
   });
 
   // ───────────── settings ─────────────
+  // ───────────── one-step agent-host setup (Settings → AI agent connection) ─────────────
+  const certPem = () => { try { return config.tls ? fs.readFileSync(`${paths.certDir}/cert.pem`, "utf8") : null; } catch { return null; } };
+
+  app.get("/api/setup/agent", async request => {
+    const remote = remoteAccess(request.headers.host || "localhost");
+    const saved = { ...DEFAULT_SETUP, ...savedSetup() };
+    if (!saved.url) saved.url = remote.urls[0] || "";
+    return {
+      config: saved, remote,
+      agents: Object.entries(AGENTS).map(([id, spec]) => ({
+        id, label: spec.label, install: spec.install, command: spec.command, modelFlag: spec.modelFlag,
+        effortExample: spec.effortArg("LEVEL"), effortLevels: spec.effortLevels, modelExamples: spec.modelExamples, docs: spec.docs,
+      })),
+    };
+  });
+
+  app.post("/api/setup/agent", async request => {
+    const body = (request.body || {}) as { config?: Partial<AgentSetupConfig>; link?: boolean };
+    const cfg = normalizeSetup(body.config || {});
+    saveSetup(cfg);
+    const pem = certPem();
+    const remote = remoteAccess(request.headers.host || "localhost");
+    const script = buildSetupScript(cfg, { token: agentToken(), certPem: pem, fingerprint: remote.certFingerprint, watcher: readWatcherSource() });
+    const link = body.link ? createLink(script) : null;
+    return {
+      config: cfg, agentCmd: agentCommand(cfg), filename: "pulsewatch-agent-setup.sh", script,
+      paste: pasteCommand(script),
+      link: link ? { command: linkCommand(cfg.url, link.code, pem), expiresAt: link.expiresAt } : null,
+    };
+  });
+
+  // Public, outside /api: the single-use code IS the credential. Used by  curl … | bash  on the agent host.
+  app.get("/setup/agent/:code", async (request, reply) => {
+    const script = redeemLink((request.params as { code: string }).code);
+    reply.type("text/x-shellscript; charset=utf-8").header("Cache-Control", "no-store");
+    return script ?? "echo '✗ This PulseWatch setup link has expired or was already used. Create a new one in PulseWatch → Settings → AI agent connection.' >&2; exit 1\n";
+  });
+
   app.get("/api/settings", async request => {
     const credentials = alpacaCredentials();
     const host = request.headers.host || `localhost:${config.port}`;
@@ -374,7 +431,7 @@ export async function apiRoutes(app: FastifyInstance) {
         extended: Number(getSetting("refresh.extended")) || config.refreshExtendedSec,
         closed: Number(getSetting("refresh.closed")) || config.refreshClosedSec,
       },
-      agent: { token: agentToken(), tokenFromEnv: Boolean(config.agentToken), baseUrl: `${config.tls ? "https" : "http"}://${host}/api/agent`, lastSeen: Number(getSetting("agent.lastSeen")) || null, lastName: getSetting("agent.lastName") },
+      agent: { token: agentToken(), tokenFromEnv: Boolean(config.agentToken), baseUrl: `${config.tls ? "https" : "http"}://${host}/api/agent`, remote: remoteAccess(host), lastSeen: Number(getSetting("agent.lastSeen")) || null, lastName: getSetting("agent.lastName") },
       passwordProtected: Boolean(config.password),
       legacyImported: getSetting("legacy.imported"),
       clock: getClock(),

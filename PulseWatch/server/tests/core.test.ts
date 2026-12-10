@@ -213,3 +213,40 @@ test("storage self-check classifies mounts and backups keep per-kind retention",
   assert.equal(files.filter(name => name.endsWith("-daily.sqlite")).length, 14);
   assert.equal(files.filter(name => name.endsWith("-before-import.sqlite")).length, 1, "daily snapshots never push out import backups");
 });
+
+test("symbol prompts carry compact portfolio context (weights, sector overlap, correlation, sizing)", async () => {
+  const { buildPortfolioContext } = await import("../ai/context.ts");
+  const { symbolPrompt } = await import("../ai/prompt.ts");
+  // Three holdings: AAA and BBB move together, CCC moves opposite; WWW is watch-only
+  const insert = db.prepare("INSERT OR REPLACE INTO daily_bars(symbol, date, o, h, l, c, v) VALUES(?, ?, 0, 0, 0, ?, 0)");
+  let a = 100; let c = 100;
+  for (let i = 0; i < 70; i++) {
+    const date = new Date(Date.UTC(2026, 6, 1) + i * 86400_000).toISOString().slice(0, 10);
+    const r = Math.sin(i * 1.7) * 0.02;
+    a *= 1 + r; c *= 1 - r;
+    insert.run("CTXA", date, a); insert.run("CTXB", date, a * 2); insert.run("CTXC", date, c); insert.run("CTXW", date, a / 2);
+  }
+  const pos = (value: number, cost: number) => ({ shares: 10, avgCost: cost / 10, costBasis: cost, realized: 0, firstBuy: "2026-05-01T00:00:00Z", lots: 2, value, unrealized: value - cost, unrealizedPct: 0, dayChange: 0, extChange: 0, weight: 0 });
+  const item = (symbol: string, sector: string, position: unknown) => ({ symbol, name: symbol, sector, industry: null, quote: { price: 50 }, technicals: { low52: 40, high52: 140, perf: {} }, position, analysis: null });
+  const state = {
+    summary: { marketValue: 10000, watching: 1, unrealized: 0, unrealizedPct: 0, dayChange: 0 },
+    items: [
+      item("CTXA", "Technology", pos(6000, 5000)), item("CTXB", "Technology", pos(3000, 3000)),
+      item("CTXC", "Energy", pos(1000, 1500)), item("CTXW", "Technology", null),
+    ],
+    portfolioAnalysis: { createdAt: Date.UTC(2026, 11, 1), payload: { actions: [{ symbol: "CTXA", action: "trim", priority: "high", rationale: "Too large." }], concentrationWarnings: ["CTXA is 60% of the portfolio"] } },
+  } as never;
+  const ctx = buildPortfolioContext(state);
+  const text = ctx.section((state as { items: never[] }).items[0]).join("\n");
+  assert.match(text, /#1 of 3 by weight at 60\.0%/);
+  assert.match(text, /Sector Technology: 90\.0% of the portfolio across 2 holding\(s\) incl\. this one\. Other holdings in it: CTXB 30\.0%/);
+  assert.match(text, /Moves most with: CTXB 1\.00, CTXC -1\.00/);
+  assert.match(text, /Last portfolio review \(2026-12-01\): trim \(high priority\)/);
+  assert.match(text, /Concentration warning/);
+  const watch = ctx.section((state as { items: never[] }).items[3]).join("\n");
+  assert.match(watch, /A 2% starter position ≈ \$200 ≈ 4\.0 shares/);
+  assert.match(watch, /Other holdings in it: CTXA 60\.0%, CTXB 30\.0%/);
+  // the whole prompt includes the section and does not list unrelated holdings outside it
+  const prompt = symbolPrompt((state as { items: never[] }).items[2], { ...(state as object), items: (state as { items: unknown[] }).items } as never);
+  assert.match(prompt, /## Portfolio context/);
+});

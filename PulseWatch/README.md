@@ -110,7 +110,9 @@ A ready-made agent (Claude Opus 5.5 + web search/fetch) is included:
 docker compose --profile agent up -d --build
 ```
 
-or run it anywhere with Node 24: `cd agent && npm install && PULSEWATCH_URL=https://<host>:8443 PULSEWATCH_TOKEN=... NODE_EXTRA_CA_CERTS=cert.pem node agent.ts`
+**Any other agent (Codex, Hermes Agent, Claude Code, …):** run the watcher `python3 agent/pw_watch.py --env agent/watch.env`. It checks the queue for free every minute and starts your agent CLI only when there is a job, so no tokens are spent on polling (see [docs/AGENT_API.md](docs/AGENT_API.md#connecting-any-agent-cli-codex-hermes-agent-claude-code--without-wasting-tokens)).
+
+The bundled Claude agent also runs outside Docker with Node 24: `cd agent && npm install && PULSEWATCH_URL=https://<host>:8443 PULSEWATCH_TOKEN=... NODE_EXTRA_CA_CERTS=cert.pem node agent.ts`
 (on a workstation, `ant auth login` works instead of an API key). Each full run does web research for every symbol — expect API cost to scale with the number of symbols and `AGENT_EFFORT`.
 
 ## Configuration (`.env`)

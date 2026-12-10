@@ -125,7 +125,7 @@ export function ImportDialog({ onClose, notify, onExport }: { onClose: () => voi
 type Settings = {
   alpaca: { configured: boolean; keyIdLast4: string | null; feed: string; fromEnv: boolean };
   refresh: { regular: number; extended: number; closed: number };
-  agent: { token: string; tokenFromEnv: boolean; baseUrl: string; lastSeen: number | null; lastName: string | null };
+  agent: { token: string; tokenFromEnv: boolean; baseUrl: string; lastSeen: number | null; lastName: string | null; remote: { urls: string[]; certFingerprint: string | null; tlsHostsConfigured: boolean } };
   passwordProtected: boolean; legacyImported: string | null;
 };
 
@@ -133,6 +133,152 @@ type StorageInfo = { dataDir: string; kind: string; persistent: boolean; detail:
 const STORAGE_LABEL: Record<string, string> = {
   "host-folder": "host folder", "named-volume": "Docker volume", "anonymous-volume": "anonymous Docker volume", "container-layer": "inside the container", "local-disk": "local folder",
 };
+
+/** Copy-paste setup for running the watcher + agent on another machine (the usual case). */
+type AgentKind = "claude" | "codex" | "hermes" | "custom";
+type SetupConfig = {
+  url: string; agent: AgentKind; model: string; effort: string; customCmd: string; name: string; installDir: string;
+  service: "cron" | "service" | "none"; checkMinutes: number; timeoutMinutes: number; maxAttempts: number;
+};
+type SetupInfo = { config: SetupConfig; remote: Settings["agent"]["remote"]; agents: Array<{
+  id: AgentKind; label: string; install: string; command: string; modelFlag: string;
+  effortExample: string; effortLevels: string[]; modelExamples: string; docs: Array<{ label: string; url: string }>;
+}> };
+type SetupResult = { agentCmd: string; filename: string; script: string; paste: string; link: { command: string; expiresAt: number } | null };
+
+const RUN_MODES: Array<[SetupConfig["service"], string, string]> = [
+  ["cron", "Cron job", "A cron entry runs the watcher once per interval: it checks the queue (no AI tokens) and starts the agent only when a job is waiting. Survives reboots, nothing stays running."],
+  ["service", "Background service", "The watcher runs permanently (launchd on macOS, systemd --user on Linux) and checks the queue at the interval. Restarts automatically."],
+  ["none", "Manual", "Only installs and verifies; you start the watcher yourself (tmux, screen, your own scheduler)."],
+];
+
+/**
+ * One-step setup of the watcher on the agent machine: pick the agent and options, then copy ONE command (single-use
+ * link or base64 paste) or download the script. Everything else (watcher, certificate, token, schedule) is inside.
+ */
+function RemoteAgentSetup({ notify, copy }: { notify: Notify; copy: (text: string) => void }) {
+  const [info, setInfo] = useState<SetupInfo | null>(null);
+  const [cfg, setCfg] = useState<SetupConfig | null>(null);
+  const [result, setResult] = useState<SetupResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { api<SetupInfo>("/api/setup/agent").then(value => { setInfo(value); setCfg(value.config); }).catch(err => notify((err as Error).message, "error")); }, []);
+  useEffect(() => { if (!result?.link) return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [result?.link]);
+  if (!info || !cfg) return null;
+  const set = (patch: Partial<SetupConfig>) => { setCfg({ ...cfg, ...patch }); setResult(null); };
+  const spec = info.agents.find(agent => agent.id === cfg.agent);
+  const preview = cfg.agent === "custom" ? cfg.customCmd : spec?.command
+    .replace("{model}", cfg.model.trim() ? `${spec.modelFlag} ${cfg.model.trim()} ` : "")
+    .replace("{effort}", cfg.effort.trim() ? `${spec.effortExample.replace("LEVEL", cfg.effort.trim().toLowerCase())} ` : "") ?? "";
+
+  const generate = async (kind: "link" | "paste" | "download") => {
+    setBusy(true);
+    try {
+      const value = await api<SetupResult>("/api/setup/agent", { method: "POST", json: { config: cfg, link: kind === "link" } });
+      setResult(value);
+      if (kind === "link" && value.link) copy(value.link.command);
+      if (kind === "paste") copy(value.paste);
+      if (kind === "download") {
+        const url = URL.createObjectURL(new Blob([value.script], { type: "text/x-shellscript" }));
+        const anchor = Object.assign(document.createElement("a"), { href: url, download: value.filename });
+        anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        notify(`Downloaded ${value.filename}: copy it to the agent machine and run  bash ${value.filename}`, "success");
+      }
+    } catch (err) { notify((err as Error).message, "error"); }
+    finally { setBusy(false); }
+  };
+  const left = result?.link ? Math.max(0, result.link.expiresAt - now) : 0;
+  const row = { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } as const;
+
+  return (
+    <div className="card card-pad" style={{ display: "grid", gap: 12, background: "var(--surface-2, transparent)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <b>Set up an agent machine</b>
+        <InfoTip title="Where things run" text={<>The <b>watcher</b> (pw_watch.py) runs on the <b>agent's machine</b> and starts your agent CLI there when an AInalyze job is queued. Checking the queue is a plain HTTPS call: no AI tokens are used while idle.{"\n\n"}Choose the agent and options, then copy ONE command and run it in a terminal on that machine. It installs the watcher, PulseWatch's certificate, the token and the schedule, verifies everything with --check, and reports what to fix if anything is missing.{"\n\n"}Requirements there: python3, curl and the agent CLI (signed in).</>} />
+      </div>
+      {!info.remote.tlsHostsConfigured && (
+        <div className="notice warn" style={{ fontSize: "0.88em" }}>
+          The agent machine must reach PulseWatch by an address the certificate covers. Set <code>PW_TLS_HOSTS</code> in <code>.env</code> to this host's LAN IP or name, run <code>docker compose up -d</code>, and open PulseWatch via that address; it then appears below.
+        </div>
+      )}
+      <div style={row}>
+        <label className="field">PulseWatch address (as the agent machine reaches it)
+          <input className="input" list="pw-setup-urls" value={cfg.url} onChange={event => set({ url: event.target.value })} placeholder="https://192.168.1.50:8755" />
+          <datalist id="pw-setup-urls">{info.remote.urls.map(url => <option key={url} value={url} />)}</datalist>
+        </label>
+        <label className="field">Agent
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {[...info.agents.map(agent => [agent.id, agent.label] as const), ["custom", "Custom"] as const].map(([id, label]) => (
+              <button key={id} className={`btn sm${cfg.agent === id ? " primary" : ""}`} onClick={() => set({ agent: id })}>{label}</button>
+            ))}
+          </div>
+        </label>
+      </div>
+      {cfg.agent === "custom" ? (
+        <label className="field">Agent command (must contain <code>{"{prompt_file}"}</code>)
+          <input className="input" value={cfg.customCmd} onChange={event => set({ customCmd: event.target.value })} placeholder={'myagent --task-file {prompt_file}   or   mycli "$(cat {prompt_file})"'} />
+        </label>
+      ) : (
+        <div style={{ display: "grid", gap: 6 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 0.8fr 1.4fr", gap: 10 }}>
+            <label className="field">Model (blank = the CLI's default)
+              <input className="input" value={cfg.model} onChange={event => set({ model: event.target.value })} placeholder={spec?.modelExamples} spellCheck={false} />
+            </label>
+            <label className="field">Effort (blank = default)
+              <input className="input" list={`pw-effort-${cfg.agent}`} value={cfg.effort} onChange={event => set({ effort: event.target.value })} placeholder={spec?.effortLevels.slice(0, 4).join(" / ")} spellCheck={false} />
+              <datalist id={`pw-effort-${cfg.agent}`}>{spec?.effortLevels.map(level => <option key={level} value={level} />)}</datalist>
+            </label>
+            <label className="field">Name shown in PulseWatch (optional)
+              <input className="input" value={cfg.name} onChange={event => set({ name: event.target.value })} placeholder={`${spec?.label ?? "agent"}${[cfg.model, cfg.effort && `${cfg.effort} effort`].filter(Boolean).length ? ` (${[cfg.model, cfg.effort && `${cfg.effort} effort`].filter(Boolean).join(", ")})` : ""} via pw-watch`} />
+            </label>
+          </div>
+          {spec && (
+            <div className="faint" style={{ fontSize: "0.84em", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span>Current model names &amp; effort levels for {spec.label}:</span>
+              {spec.docs.map((doc, index) => <span key={doc.url}>{index > 0 && "· "}<a href={doc.url} target="_blank" rel="noreferrer">{doc.label} ↗</a></span>)}
+              <span>· effort is passed as <code>{spec.effortExample}</code>; known levels: {spec.effortLevels.join(", ")} (not every model supports every level)</span>
+            </div>
+          )}
+        </div>
+      )}
+      <div style={row}>
+        <label className="field">How to run the watcher
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {RUN_MODES.map(([id, label, tip]) => <button key={id} title={tip} className={`btn sm${cfg.service === id ? " primary" : ""}`} onClick={() => set({ service: id })}>{label}{id === "cron" ? " (recommended)" : ""}</button>)}
+            <InfoTip title="Run modes" text={RUN_MODES.map(([, label, tip]) => `${label}: ${tip}`).join("\n\n")} />
+          </div>
+        </label>
+        <label className="field">Check the AI queue every (minutes)
+          <input className="input" type="number" min={1} max={60} value={cfg.checkMinutes} onChange={event => set({ checkMinutes: Number(event.target.value) })} />
+          <span className="faint" style={{ fontSize: "0.82em" }}>Default 1. Each check is one tiny HTTPS request; AI tokens are only used when a job is queued.</span>
+        </label>
+      </div>
+      <details>
+        <summary className="muted" style={{ cursor: "pointer", fontSize: "0.9em" }}>Advanced</summary>
+        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 10, marginTop: 10 }}>
+          <label className="field">Install folder on the agent machine<input className="input" value={cfg.installDir} onChange={event => set({ installDir: event.target.value })} /></label>
+          <label className="field">Job timeout (minutes)<input className="input" type="number" min={5} value={cfg.timeoutMinutes} onChange={event => set({ timeoutMinutes: Number(event.target.value) })} /></label>
+          <label className="field">Attempts per job<input className="input" type="number" min={1} max={5} value={cfg.maxAttempts} onChange={event => set({ maxAttempts: Number(event.target.value) })} /></label>
+        </div>
+      </details>
+      <div className="faint" style={{ fontSize: "0.84em" }}>Agent command: <code style={{ wordBreak: "break-all" }}>{preview || "—"}</code>{spec && <> · install: {spec.install}</>}</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="btn primary" disabled={busy} onClick={() => generate("link")}><Icon name="copy" size={14} /> Copy one-line command</button>
+        <button className="btn" disabled={busy} onClick={() => generate("paste")}><Icon name="copy" size={14} /> Copy as base64 paste</button>
+        <button className="btn" disabled={busy} onClick={() => generate("download")}><Icon name="download" size={14} /> Download script</button>
+        <InfoTip title="Three ways, same result" text={<><b>One-line command</b>: <code>curl … | bash</code> with a single-use link valid for 15 minutes. curl pins PulseWatch's public key, so it only talks to this PulseWatch.{"\n\n"}<b>Base64 paste</b>: the whole setup (compressed) in one paste; nothing is downloaded, works even if the agent machine can't fetch from PulseWatch yet.{"\n\n"}<b>Download</b>: pulsewatch-agent-setup.sh; copy it over (scp/USB) and run <code>bash pulsewatch-agent-setup.sh</code>.{"\n\n"}All three contain the agent token. Settings here are remembered.</>} />
+      </div>
+      {result?.link && (
+        <div className="notice" style={{ display: "grid", gap: 6 }}>
+          <div>{left > 0 ? <>Copied. Paste it into a terminal on the agent machine. Single use, expires in <b>{Math.floor(left / 60000)}:{String(Math.floor(left / 1000) % 60).padStart(2, "0")}</b>.</> : <>This link expired. Generate a new one.</>}</div>
+          <pre className="code" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0, fontSize: "0.8em" }}>{result.link.command}</pre>
+        </div>
+      )}
+      {result && !result.link && <div className="faint" style={{ fontSize: "0.84em" }}>{(result.paste.length / 1024).toFixed(1)} KB setup ready. Paste it into a terminal on the agent machine; it decodes, runs and deletes itself.</div>}
+      {info.remote.certFingerprint && <div className="faint" style={{ fontSize: "0.8em", wordBreak: "break-all" }}>Certificate SHA-256: <code>{info.remote.certFingerprint}</code></div>}
+    </div>
+  );
+}
 
 export function SettingsDialog({ onClose, notify, density, setDensity }: { onClose: () => void; notify: Notify; density: string; setDensity: (value: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -203,6 +349,7 @@ export function SettingsDialog({ onClose, notify, density, setDensity }: { onClo
           </div>
         </label>
         <label className="field">Quick test<div className="code">{curl}</div></label>
+        <RemoteAgentSetup notify={notify} copy={copy} />
         {!settings.agent.tokenFromEnv && <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => confirm("Rotate the token? The agent must be updated.") && api("/api/settings/agent-token/rotate", { method: "POST" }).then(load)}>Rotate token</button>}
       </section>
 

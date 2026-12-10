@@ -5,8 +5,9 @@
 import type { AppState } from "../state.ts";
 import { portfolioResultSchema, symbolResultSchema } from "./schema.ts";
 import { analysesForJob } from "./jobs.ts";
+import { buildPortfolioContext } from "./context.ts";
 
-export const PROMPT_VERSION = "2026-12-09.2";
+export const PROMPT_VERSION = "2026-12-10.1";
 
 const money = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined || !Number.isFinite(value) ? "n/a" : `$${value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
@@ -29,7 +30,7 @@ These are defaults; widen them for highly volatile or speculative names and narr
 
 Rating guidance: strong_buy / buy when the price is meaningfully below fair value AND the thesis is intact; hold near fair value; reduce / sell when the price is well above fair value or the thesis is broken. conviction (0-100) reflects source quality, analyst agreement and how much you had to estimate. If credible current data cannot be verified, still return the object but set conviction ≤ 25 and explain what is missing — never invent numbers. Use null where a value is genuinely unknown.
 
-positionAction must take the investor's actual position into account (shares, average cost, unrealized P/L, portfolio weight): one of start | add | hold | trim | exit | avoid | watch, with a one-to-three sentence rationale.
+Keep two questions apart. The rating, fair value and zones are about the SECURITY alone: would you buy it at this price regardless of who owns it? positionAction is about THIS investor: one of start | add | hold | trim | exit | avoid | watch, with a one-to-three sentence rationale. Decide it from the rating AND the "Portfolio context" section: current weight vs equal weight and vs the largest positions, sector/industry overlap with other holdings, correlation and risk contribution, unrealized P/L and holding history. A good stock can still be "hold" or "trim" because the position or its sector is already large or moves with several other holdings; a fair one can be "start" small because it diversifies. When you suggest start/add/trim, give a target size in % of the portfolio (and roughly how many shares) in the rationale. Do not recommend trades the portfolio context makes unreasonable without saying why.
 
 Cite every source you relied on with a working URL and its publication/data date. Keep "summary" under ~600 characters — it is shown in a hover tooltip.
 
@@ -39,7 +40,7 @@ export const PORTFOLIO_SYSTEM_PROMPT = `You are PulseWatch's portfolio strategis
 
 type Item = AppState["items"][number];
 
-export function symbolPrompt(item: Item, state: AppState) {
+export function symbolPrompt(item: Item, state: AppState, context = buildPortfolioContext(state)) {
   const q = item.quote; const t = item.technicals; const p = item.position;
   const lines: string[] = [];
   lines.push(`# Analyze ${item.symbol} — ${item.name} (${item.exchange || "US"})`);
@@ -64,6 +65,8 @@ export function symbolPrompt(item: Item, state: AppState) {
   } else {
     lines.push("- Not held — on the watchlist only. positionAction should be start / watch / avoid.");
   }
+  lines.push("");
+  lines.push(...context.section(item));
   if (item.analysis) {
     lines.push("");
     lines.push("## Previous PulseWatch analysis");
@@ -110,7 +113,8 @@ export function portfolioPrompt(state: AppState, jobId: number | null) {
 
 export function buildPromptBundle(state: AppState, symbols: string[], jobId: number | null, includePortfolio: boolean) {
   const bySymbol = new Map(state.items.map(item => [item.symbol, item]));
-  const symbolPrompts = symbols.filter(symbol => bySymbol.has(symbol)).map(symbol => ({ symbol, prompt: symbolPrompt(bySymbol.get(symbol)!, state) }));
+  const context = buildPortfolioContext(state); // computed once per bundle, shared by every symbol prompt
+  const symbolPrompts = symbols.filter(symbol => bySymbol.has(symbol)).map(symbol => ({ symbol, prompt: symbolPrompt(bySymbol.get(symbol)!, state, context) }));
   const portfolio = includePortfolio ? { system: PORTFOLIO_SYSTEM_PROMPT, prompt: portfolioPrompt(state, jobId), schema: portfolioResultSchema } : null;
   const combined = [
     SYSTEM_PROMPT,

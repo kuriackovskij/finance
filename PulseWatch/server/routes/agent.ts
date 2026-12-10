@@ -1,3 +1,4 @@
+import fs from "node:fs";
 /**
  * Agent API — everything under /api/agent requires `Authorization: Bearer <agent token>`.
  * See docs/AGENT_API.md for the protocol.
@@ -96,6 +97,30 @@ export async function agentRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/agent/jobs/:id", async request => jobView(jobOr404((request.params as { id: string }).id)));
+
+  /**
+   * Driver prompt for agent CLIs started by agent/pw_watch.py (job-specific). {{URL}} and {{CURL_TLS}} are left for the
+   * watcher to fill in, because only it knows how the agent host reaches PulseWatch.
+   */
+  app.get("/api/agent/jobs/:id/driver-prompt", async (request, reply) => {
+    seen(request);
+    const view = jobView(jobOr404((request.params as { id: string }).id));
+    const left = view.symbols.filter(symbol => !view.progress.completedSymbols.includes(symbol));
+    const text = fs.readFileSync(new URL("../ai/driver-prompt.md", import.meta.url), "utf8")
+      .replaceAll("{{JOB_ID}}", String(view.id)).replaceAll("{{COUNT}}", String(left.length))
+      .replaceAll("{{SYMBOLS}}", left.join(", ") || "(none, only the portfolio review)")
+      .replaceAll("{{PORTFOLIO}}", view.progress.portfolioRequired && !view.progress.portfolioDone ? "yes" : "no");
+    reply.header("Content-Type", "text/markdown; charset=utf-8");
+    return text;
+  });
+
+  /** The watcher script itself, so an agent host needs nothing from the repo (download once with the agent token). */
+  app.get("/api/agent/watcher.py", async (_request, reply) => {
+    const file = new URL("../../agent/pw_watch.py", import.meta.url);
+    if (!fs.existsSync(file)) throw httpError(404, "Watcher script not bundled in this build");
+    reply.header("Content-Type", "text/x-python; charset=utf-8").header("Content-Disposition", 'attachment; filename="pw_watch.py"');
+    return fs.readFileSync(file, "utf8");
+  });
 
   app.get("/api/agent/jobs/:id/prompt", async request => {
     seen(request);

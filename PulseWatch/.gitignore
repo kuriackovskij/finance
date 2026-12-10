@@ -57,3 +57,8 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# Watcher config with the agent token
+*.env
+!*.env.example
+agent/pulsewatch-cert.pem

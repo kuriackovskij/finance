@@ -22,6 +22,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY server ./server
 COPY seed ./seed
+COPY agent/pw_watch.py ./agent/pw_watch.py
 COPY --from=build /app/web/dist ./web/dist
 COPY docker/entrypoint.sh /usr/local/bin/pulsewatch-entrypoint
 RUN chmod 755 /usr/local/bin/pulsewatch-entrypoint && mkdir -p /data && chown -R node:node /data

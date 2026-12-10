@@ -61,6 +61,27 @@ symbols are rejected with "not part of this job". The reference agent does this.
 }
 ```
 
+### Portfolio context in every symbol prompt
+
+The agent researches one symbol at a time, but buy, hold or trim depends on the rest of the portfolio. Each symbol
+prompt therefore has a compact **Portfolio context** section. It holds the decision-relevant facts, not the full
+holdings list (computed once per bundle from PulseWatch's data):
+
+- **Portfolio:** total value, number of holdings, unrealized P/L, equal weight, top-5 weight, effective number of
+  holdings (1/HHI), the 5 largest positions.
+- **This position:** rank and weight, weight relative to equal weight, what 1% of the portfolio is in $ and shares.
+  For watch-only symbols: the size of a 2% and a 5% starter position instead.
+- **Sector and industry overlap:** sector share of the portfolio and the other holdings in it.
+- **Risk** (90 trading days of daily bars): volatility vs the portfolio, correlation and beta vs the rest of the
+  portfolio, share of portfolio volatility, the 3 most correlated holdings.
+- **P/L and history:** unrealized P/L and its share of the portfolio total, today's move, number of transactions,
+  holding period, realized P/L, where the average cost sits in the 52-week range.
+- **The latest portfolio review:** its action and any concentration warning for this symbol.
+
+The system prompt keeps two things apart. The rating and fair value judge the **security**. `positionAction` judges
+**this investor**: weight, overlap, correlation and P/L, with a target size in % and shares whenever it suggests
+start, add or trim.
+
 ### Symbol result (one object per symbol)
 
 ```json
@@ -110,6 +131,95 @@ loop forever:
 
 A complete implementation using Claude with web search lives in [`agent/agent.ts`](../agent/agent.ts) and can run as a
 Docker compose profile (`docker compose --profile agent up -d`).
+
+## Connecting any agent CLI (Codex, Hermes Agent, Claude Code, …) without wasting tokens
+
+Don't let an LLM poll every minute: each check would be a paid model turn, about 1,440 a day, almost all of them
+"nothing to do". Use the bundled **watcher** instead. It is plain Python (standard library only), polls PulseWatch for
+free and starts your agent **only when a job is queued**:
+
+```
+pw_watch.py  ── every N min (cron or service): GET /api/agent/jobs/next (0 tokens) ──► 204 → sleep
+     │ job found
+     ├─ claims the job, renders agent/AGENT_PROMPT.md (exact curl steps, schemas, rules)
+     ├─ runs AGENT_CMD once  ──►  your agent: fetch bundle → research each symbol → POST results
+     ├─ keeps the lease alive; stops the agent if you cancel the job in the UI or after JOB_TIMEOUT_MINUTES
+     └─ agent stopped early → one retry for the remaining symbols → then complete with what arrived, or fail
+```
+
+### Where things run
+
+```
+ PulseWatch host (Docker)                         Agent host (Codex / Hermes / Claude Code …)
+ ┌──────────────────────────┐   HTTPS over LAN   ┌──────────────────────────────────────────┐
+ │ PulseWatch :8443 (8755…) │ ◄───────────────── │ pw_watch.py  (cron/service, 0 tokens)     │
+ │  queue, prompts, results │                    │    └─ starts the agent CLI per job        │
+ └──────────────────────────┘                    │         └─ curl → PulseWatch, web search  │
+                                                  └──────────────────────────────────────────┘
+```
+
+The watcher runs **on the agent host**, because it starts the agent CLI locally. That machine needs only **python3,
+curl and the agent CLI**, not the PulseWatch repo. It downloads the single script from PulseWatch, and the
+job-specific driver prompt is served by PulseWatch for each job.
+
+**Setup (one command):** open *Settings → AI agent connection → Set up an agent machine* in PulseWatch via its LAN
+address. Choose:
+
+- the **agent**: Claude Code, OpenAI Codex CLI, Hermes Agent, or a custom command;
+- **model** and **effort**: free-form, blank = the CLI's default. Model names change often; the form links each
+  agent's current list ([Claude Code model config](https://code.claude.com/docs/en/model-config),
+  [Claude model IDs](https://docs.claude.com/en/docs/about-claude/models/overview),
+  [Codex models](https://developers.openai.com/codex/models),
+  [Hermes providers](https://hermesagent.com/docs/integrations/providers)). Effort is passed as `--effort` (Claude
+  Code), `-c model_reasoning_effort='"…"'` (Codex) or `--reasoning` (Hermes);
+- an optional display name;
+- **how to run the watcher**: *Cron job* (default: `pw_watch.py --once` from crontab), *Background service*
+  (launchd on macOS, systemd `--user` on Linux) or *Manual*;
+- **how often to check the queue** (minutes, default 1). Each check is one small HTTPS request, so it uses no AI tokens;
+- under *Advanced*: install folder (default `~/pulsewatch-agent`), job timeout, attempts per job.
+
+PulseWatch remembers these settings and builds one self-contained setup script. The script contains the watcher,
+PulseWatch's certificate, `watch.env` with the token, and the schedule. You can get it three ways:
+
+| Option | What you run on the agent machine |
+| --- | --- |
+| **Copy one-line command** | `curl -fsS -k --pinnedpubkey 'sha256//…' https://<host>:<port>/setup/agent/<code> \| bash`. The link works once and expires after 15 minutes. `--pinnedpubkey` makes curl abort unless the server presents PulseWatch's own key, so the script can't come from an impostor. |
+| **Copy as base64 paste** | One gzip+base64 block (≈12 KB) that decodes itself to a private temp file, runs and deletes it. Nothing is downloaded. |
+| **Download script** | `pulsewatch-agent-setup.sh`: copy it over (scp/USB), then `bash pulsewatch-agent-setup.sh`. |
+
+The script:
+1. checks for python3, curl and the agent CLI, and prints the install hint if one is missing;
+2. writes the files with mode 600/700;
+3. runs `pw_watch.py --check` and stops with the reason if anything fails;
+4. installs the cron entry or service, replacing any earlier one;
+5. writes `uninstall.sh`.
+
+Re-running it is safe. `pw_watch.py` holds a lock per config, so a cron run that overlaps a long job exits immediately
+and two agents never work at the same time.
+
+Agent commands the setup uses (model and effort flags are inserted when set):
+
+| Agent | `AGENT_CMD` |
+| --- | --- |
+| Claude Code | `claude -p "$(cat {prompt_file})" --allowedTools "Bash(curl:*) Bash(python3:*) Read Write WebSearch WebFetch"` (+ `--model`, `--effort`) |
+| OpenAI Codex CLI | `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -c web_search='"live"' "$(cat {prompt_file})"` (+ `-m`, `-c model_reasoning_effort='"…"'`). `exec` defaults to a read-only sandbox without network, so these flags give curl network access and turn on live web search. |
+| Hermes Agent | `hermes chat --query-file {prompt_file} --oneshot -Q --yolo` (+ `-m`, `--reasoning`). The prompt is read verbatim, the CLI answers and exits, and `--yolo` is needed because nobody is there to approve tool calls. |
+
+Manual setup still works: `GET /api/agent/watcher.py` (with the token), `GET /cert.pem`, a `watch.env` like
+`agent/watch.env.example`, then `python3 pw_watch.py --env watch.env --check`.
+
+Network checklist:
+- **Address:** use the PulseWatch host's LAN IP or name and the **published** port (`PW_PUBLISH_PORT`). Never use
+  localhost, which on the agent host means the agent host itself.
+- **Certificate:** that address must be in `PW_TLS_HOSTS` on the PulseWatch host. After changing it, run
+  `docker compose up -d` and download `cert.pem` again. `--check` reports a mismatch explicitly.
+- **Firewall:** the agent host must reach the port. `--check` tests the TCP connection separately.
+
+`AGENT_CMD` can be any command that runs an agent non-interactively; `{prompt_file}` and `{job_id}` are substituted. The agent needs **shell access with curl** (to call PulseWatch) and **web search/fetch** (for the research).
+
+The token never appears in the prompt: the agent gets it as `$PULSEWATCH_TOKEN` in its environment, and the prompt
+tells it to use only that variable. While the watcher runs, the UI shows the agent as online. Tokens are spent only
+on the research itself, roughly one research conversation per symbol. *AInalyze selected* keeps runs small.
 
 ### Driving it from Claude Code instead
 
