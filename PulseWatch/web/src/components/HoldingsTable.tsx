@@ -35,6 +35,13 @@ function sortValue(item: Item, key: SortKey): number | string {
   }
 }
 
+/** "Claude Code (opus, high effort) via pw-watch · claude-opus-5-5": configured agent name plus the model it reported */
+export function researcher(a: { source: string; agent?: string | null; model?: string | null }) {
+  if (a.source === "legacy") return "PulseWatch v1 research";
+  const parts = [a.agent, a.model && !(a.agent || "").includes(a.model) ? a.model : null].filter(Boolean);
+  return parts.join(" · ");
+}
+
 export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit }: {
   state: AppState; selected: Set<string>; setSelected: (next: Set<string>) => void; onOpen: (symbol: string) => void; onEdit: (symbol: string) => void;
 }) {
@@ -239,7 +246,7 @@ function Row({ item, checked, onToggle, onOpen, onEdit, onHover }: { item: Item;
       <td>
         <div className="stack2">
           <RatingBadge rating={a?.rating} legacy={a?.source === "legacy"} />
-          {a && <span className="sub" style={{ display: "inline-flex", gap: 6, alignItems: "center", opacity: Date.now() - a.createdAt > 30 * 86400_000 ? 0.55 : 1 }} title={Date.now() - a.createdAt > 30 * 86400_000 ? `Research is ${ago(a.createdAt)} old — consider AInalyze` : `Researched ${ago(a.createdAt)}`}>
+          {a && <span className="sub" style={{ display: "inline-flex", gap: 6, alignItems: "center", opacity: Date.now() - a.createdAt > 30 * 86400_000 ? 0.55 : 1 }} title={`${Date.now() - a.createdAt > 30 * 86400_000 ? `Research is ${ago(a.createdAt)} old — consider AInalyze` : `Researched ${ago(a.createdAt)}`}${researcher(a) ? ` by ${researcher(a)}` : ""}`}>
             {item.zone && <span className={`zone-dot ${item.zone}`} title={ZONE_LABEL[item.zone]} />}
             {isNum(a.upside) ? <span className={tone(a.upside)}>{pct(a.upside, 0)} to FV</span> : null}
           </span>}

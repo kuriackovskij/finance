@@ -22,6 +22,92 @@ export function MarketStatus({ state, connected }: { state: AppState; connected:
   );
 }
 
+/**
+ * Top-bar glance, visible on every page: today's P/L, how much of the watchlist has fresh AI research, and the next
+ * earnings date among your symbols.
+ */
+export function TopStats({ state, onShowAi, onOpen }: { state: AppState; onShowAi: () => void; onOpen: (symbol: string) => void }) {
+  const s = state.summary;
+  const researched = state.items.filter(item => item.analysis && item.analysis.source !== "legacy");
+  const fresh = researched.filter(item => Date.now() - item.analysis!.createdAt < 30 * 86400_000).length;
+  const stale = state.items.length - fresh;
+  return (
+    <div className="top-stats">
+      {s.holdings > 0 && (
+        <span className="top-stat" title={`Today's change of your holdings: ${signedMoney(s.dayChange)} (${pct(s.dayChangePct)})${s.extChange ? `\nPre/after-hours: ${signedMoney(s.extChange)}` : ""}`}>
+          <span className="faint">Today</span>
+          <Flash value={s.dayChange}><b className={`num ${tone(s.dayChange)}`}>{signedMoney(s.dayChange, 0)}</b></Flash>
+          <span className={`num ${tone(s.dayChangePct)}`}>{pct(s.dayChangePct)}</span>
+        </span>
+      )}
+      <button className="top-stat" onClick={onShowAi} title={`${fresh} of ${state.items.length} symbols have AInalyze research from the last 30 days${stale ? `; ${stale} missing or older. Open AI research to refresh them.` : "."}`}>
+        <Icon name="sparkles" size={13} /><span className="faint">AI coverage</span>
+        <b className="num">{fresh}/{state.items.length}</b>
+        {stale > 0 && <span className="pill warn" style={{ height: 18, padding: "0 6px" }}>{stale} stale</span>}
+      </button>
+      <EarningsChip items={state.items} onOpen={onOpen} />
+    </div>
+  );
+}
+
+// ───────────── earnings countdown (Dublin time) ─────────────
+const DUBLIN = "Europe/Dublin";
+const dublinDay = (ts: number) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: DUBLIN, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(ts).map(part => [part.type, part.value]));
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86400_000;
+};
+const dublinDate = new Intl.DateTimeFormat("en-IE", { timeZone: DUBLIN, weekday: "short", day: "numeric", month: "short" });
+const dublinTime = new Intl.DateTimeFormat("en-IE", { timeZone: DUBLIN, hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+const TIMING_LABEL = { bmo: "before US open", amc: "after US close" } as const;
+
+/** Colour by the soonest earnings: today = pulsing red, tomorrow = red, < 4 days = yellow, 4–7 days = green, later = blue */
+function earningsLevel(days: number) {
+  return days <= 0 ? "today" : days === 1 ? "tomorrow" : days < 4 ? "soon" : days <= 7 ? "week" : "later";
+}
+const inDays = (days: number) => (days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days}d`);
+
+function EarningsChip({ items, onOpen }: { items: Item[]; onOpen: (symbol: string) => void }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const id = setInterval(() => tick(value => value + 1), 60_000); return () => clearInterval(id); }, []); // roll over at midnight
+  const today = dublinDay(Date.now());
+  const upcoming = items
+    .filter(item => item.nextEarnings && dublinDay(item.nextEarnings) >= today)
+    .sort((a, b) => a.nextEarnings! - b.nextEarnings!)
+    .map(item => ({ item, days: dublinDay(item.nextEarnings!) - today }));
+  if (!upcoming.length) return null;
+  const first = upcoming[0];
+  const sameDay = upcoming.filter(entry => entry.days === first.days).length;
+  const level = earningsLevel(first.days);
+  return (
+    <div className="earnings-chip-wrap">
+      <button className={`top-stat earnings-chip ${level}`} onClick={() => onOpen(first.item.symbol)} aria-label={`Next earnings: ${first.item.symbol} ${inDays(first.days)}`}>
+        <span className="earnings-label">Earnings</span>
+        <b>{first.item.symbol}</b>{sameDay > 1 && <span className="earnings-more">+{sameDay - 1}</span>}
+        <span>{inDays(first.days)}</span>
+      </button>
+      <div className="earnings-pop" role="tooltip">
+        <div className="infotip-title">Next earnings · Dublin time</div>
+        {upcoming.slice(0, 5).map(({ item, days }) => {
+          const timing = item.nextEarningsTiming as keyof typeof TIMING_LABEL | null;
+          return (
+            <button key={item.symbol} className="earnings-row" onClick={() => onOpen(item.symbol)}>
+              <span className={`earnings-dot ${earningsLevel(days)}`} />
+              <b className="earnings-sym">{item.symbol}</b>
+              <span className="earnings-when">
+                {dublinDate.format(item.nextEarnings!)}
+                <span className="faint"> · {timing ? `${dublinTime.format(item.nextEarnings!)}, ${TIMING_LABEL[timing]}` : "time not announced"}</span>
+              </span>
+              <span className={`earnings-in ${earningsLevel(days)}`}>{inDays(days)}</span>
+              {item.position && item.position.shares > 0 ? <span className="pill" style={{ height: 18, padding: "0 6px" }}>held</span> : <span className="pill" style={{ height: 18, padding: "0 6px", opacity: 0.6 }}>watch</span>}
+            </button>
+          );
+        })}
+        {upcoming.length > 5 && <div className="faint" style={{ fontSize: "0.85em", paddingTop: 4 }}>+{upcoming.length - 5} more later</div>}
+      </div>
+    </div>
+  );
+}
+
 function shortAge(ms: number) {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s ago`;
@@ -175,8 +261,8 @@ function EurValue({ usd, fx }: { usd: number; fx: AppState["summary"]["fx"] }) {
 
 // ───────────────────────────── sidebar ─────────────────────────────
 
-export function Sidebar({ state, jobs, agentLastSeen, selected, onAnalyze, onOpen, onCancelJob, onShowAi }: {
-  state: AppState; jobs: JobView[]; agentLastSeen: number | null; selected: Set<string>;
+export function Sidebar({ state, jobs, agentLastSeen, agentName, selected, onAnalyze, onOpen, onCancelJob, onShowAi }: {
+  state: AppState; jobs: JobView[]; agentLastSeen: number | null; agentName: string | null; selected: Set<string>;
   onAnalyze: (symbols?: string[]) => void; onOpen: (symbol: string) => void; onCancelJob: (id: number) => void; onShowAi: () => void;
 }) {
   const held = state.items.filter(item => item.position && item.position.shares > 0 && isNum(item.position.value));
@@ -204,8 +290,9 @@ export function Sidebar({ state, jobs, agentLastSeen, selected, onAnalyze, onOpe
       <div className="card ai-panel card-pad" style={{ display: "grid", gap: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div className="card-title" style={{ color: "var(--ai)" }}><Icon name="sparkles" size={15} /> AInalyze <InfoTip title="AInalyze" text={<>Queues research for your external AI agent. <b>AInalyze all</b> covers every symbol plus a portfolio review; <b>Selected</b> covers the rows you ticked.{"\n\n"}The agent picks the job up over the API, researches each symbol (news, earnings, analyst targets) and posts ratings, fair values and zones back. Agent online = it checked in within the last few minutes.</>} /></div>
-          <span className={`pill ${agentOnline ? "up" : ""}`} style={{ height: 22 }}><span className="dot" /> Agent {agentOnline ? "online" : agentLastSeen ? `seen ${ago(agentLastSeen)}` : "not connected"}</span>
+          <span className={`pill ${agentOnline ? "up" : ""}`} style={{ height: 22 }} title={agentLastSeen ? `Last check-in ${ago(agentLastSeen)}${agentName ? ` by ${agentName}` : ""}` : "No agent has connected yet: Settings → AI agent connection"}><span className="dot" /> Agent {agentOnline ? "online" : agentLastSeen ? `seen ${ago(agentLastSeen)}` : "not connected"}</span>
         </div>
+        {agentName && agentLastSeen && <div className="faint" style={{ fontSize: "0.84em", marginTop: -6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={agentName}><Icon name="brain" size={12} /> {agentName}</div>}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
           <button className="btn ai" onClick={() => onAnalyze()} disabled={!state.items.length}><Icon name="sparkles" size={15} /> AInalyze all</button>
           <button className="btn ai-outline" onClick={() => onAnalyze([...selected])} disabled={!selected.size}>Selected ({selected.size})</button>

@@ -250,3 +250,28 @@ test("symbol prompts carry compact portfolio context (weights, sector overlap, c
   const prompt = symbolPrompt((state as { items: never[] }).items[2], { ...(state as object), items: (state as { items: unknown[] }).items } as never);
   assert.match(prompt, /## Portfolio context/);
 });
+
+test("analyses record the agent that claimed the job (configured name) and the model it reports", async () => {
+  const Fastify = (await import("fastify")).default;
+  const { agentRoutes } = await import("../routes/agent.ts");
+  const { createJob, latestAnalyses } = await import("../ai/jobs.ts");
+  const { getSetting } = await import("../db.ts");
+  const app = Fastify();
+  await app.register(agentRoutes);
+  db.prepare("INSERT OR IGNORE INTO symbols(symbol, name, source, created_at, updated_at) VALUES('NAMEX', 'Name Co', 'manual', 0, 0)").run();
+  const job = createJob("selected", ["NAMEX"]);
+  const watcher = "Claude Code (opus, high effort) via pw-watch";
+  let res = await app.inject({ method: "POST", url: `/api/agent/jobs/${job.id}/claim`, headers: { "x-agent-name": watcher } });
+  assert.equal(res.statusCode, 200, res.body);
+  // the agent's own curl: no name header
+  res = await app.inject({ method: "POST", url: `/api/agent/jobs/${job.id}/results`, payload: { model: "claude-opus-5-5", results: [{ symbol: "NAMEX", rating: "buy", fairValue: 120, summary: "ok" }] } });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.deepEqual(res.json().accepted, ["NAMEX"]);
+  const stored = latestAnalyses().get("NAMEX")!;
+  assert.equal(stored.agent, watcher);
+  assert.equal(stored.model, "claude-opus-5-5");
+  assert.equal(getSetting("agent.lastName"), watcher, "anonymous agent calls must not replace the configured name");
+  const { buildState } = await import("../state.ts");
+  const item = buildState().items.find(entry => entry.symbol === "NAMEX")!;
+  assert.equal(item.analysis?.agent, watcher);
+});

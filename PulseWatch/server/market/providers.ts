@@ -29,7 +29,7 @@ export type TvQuote = {
   price?: number; prevClose?: number; open?: number; high?: number; low?: number; volume?: number;
   preClose?: number; preChange?: number; postClose?: number; postChange?: number;
   high52?: number; low52?: number; sector?: string; industry?: string; marketCap?: number;
-  nextEarnings?: number; logo?: string; description?: string; exchange?: string; delaySeconds?: number;
+  nextEarnings?: number; nextEarningsTiming?: EarningsTiming; logo?: string; description?: string; exchange?: string; delaySeconds?: number;
 };
 
 function finite(value: unknown): value is number {
@@ -149,11 +149,13 @@ function easternDate(iso: string) {
 // ─────────────────────────── TradingView ──────────────────────────
 
 const TV_EXCHANGES = ["NASDAQ", "NYSE", "AMEX", "NYSE ARCA", "CBOE", "OTC"];
+export type EarningsTiming = "bmo" | "amc";
+
 const TV_COLUMNS = [
   "name", "description", "close", "change_abs", "open", "high", "low", "volume",
   "premarket_close", "premarket_change_abs", "postmarket_close", "postmarket_change_abs",
   "price_52_week_high", "price_52_week_low", "sector", "industry", "market_cap_basic",
-  "earnings_release_next_date", "logoid", "exchange", "update_mode",
+  "earnings_release_next_date", "earnings_release_next_time", "logoid", "exchange", "update_mode",
 ];
 
 function tvExchangeFor(exchange: string) {
@@ -203,6 +205,9 @@ export async function tradingViewQuotes(items: Array<{ symbol: string; exchange:
       sector: typeof d.sector === "string" ? d.sector : undefined, industry: typeof d.industry === "string" ? d.industry : undefined,
       marketCap: finite(d.market_cap_basic) ? d.market_cap_basic : undefined,
       nextEarnings: finite(d.earnings_release_next_date) ? d.earnings_release_next_date * 1000 : undefined,
+      // TradingView: -1 before market open, 1 after close (timestamp is then the scheduled time); 0 = time not announced
+      // (timestamp is a 12:00 UTC placeholder for the date)
+      nextEarningsTiming: d.earnings_release_next_time === -1 ? "bmo" : d.earnings_release_next_time === 1 ? "amc" : undefined,
       logo: typeof d.logoid === "string" && d.logoid ? `https://s3-symbol-logo.tradingview.com/${d.logoid}.svg` : undefined,
       description: typeof d.description === "string" ? d.description : undefined,
       exchange, delaySeconds: delay ? Number(delay) : 0,

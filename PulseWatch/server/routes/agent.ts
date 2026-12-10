@@ -27,7 +27,10 @@ function agentName(request: FastifyRequest) {
 
 function seen(request: FastifyRequest) {
   setSetting("agent.lastSeen", String(Date.now()));
-  setSetting("agent.lastName", agentName(request));
+  // Only an explicit name updates "online as …": the agent's own curl calls inside a job usually send none and would
+  // otherwise replace the watcher's configured name with the generic "agent".
+  const explicit = request.headers["x-agent-name"] || (request.body as { agent?: string } | undefined)?.agent;
+  if (explicit) setSetting("agent.lastName", String(explicit).slice(0, 80));
 }
 
 function jobOr404(id: string) {
@@ -137,20 +140,24 @@ export async function agentRoutes(app: FastifyInstance) {
     if (!["in_progress", "pending"].includes(row.status)) throw httpError(409, `Job is ${row.status}`);
     if (row.status === "pending") claimJob(row.id, agentName(request));
     const body = (request.body || {}) as { results?: unknown[]; portfolio?: unknown; model?: string; agent?: string } & Record<string, unknown>;
-    const model = String(body.model || body.agent || agentName(request)).slice(0, 120);
+    // Who: the agent that claimed the job (the watcher claims with the name configured in Settings); the agent's own
+    // curl calls usually carry no name. What: the model id the agent reports in "model", if any.
+    const fresh = getJob(row.id)!;
+    const agent = (fresh.agent || agentName(request)).slice(0, 120);
+    const model = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : null;
     const allowed = new Set(JSON.parse(row.symbols_json) as string[]);
     const incoming = Array.isArray(body.results) ? body.results : body.symbol ? [body] : [];
     const accepted: string[] = []; const errors: string[] = [];
     for (const raw of incoming) {
       try {
         const result = validateSymbolResult(raw, allowed);
-        storeSymbolAnalysis(result, { jobId: row.id, model, priceAt: quotes.get(result.symbol)?.price ?? null });
+        storeSymbolAnalysis(result, { jobId: row.id, model, agent, priceAt: quotes.get(result.symbol)?.price ?? null });
         accepted.push(result.symbol);
       } catch (error) { errors.push((error as Error).message); }
     }
     let portfolioAccepted = false;
     if (body.portfolio) {
-      try { storePortfolioAnalysis(validatePortfolioResult(body.portfolio), { jobId: row.id, model }); portfolioAccepted = true; }
+      try { storePortfolioAnalysis(validatePortfolioResult(body.portfolio), { jobId: row.id, model, agent }); portfolioAccepted = true; }
       catch (error) { errors.push((error as Error).message); }
     }
     if (!accepted.length && !portfolioAccepted && !errors.length) throw httpError(400, "Body must contain `results` (array) and/or `portfolio` (object).");
@@ -185,14 +192,15 @@ export async function agentRoutes(app: FastifyInstance) {
   app.post("/api/agent/analyses", async request => {
     seen(request);
     const body = (request.body || {}) as { results?: unknown[]; portfolio?: unknown; model?: string };
-    const model = String(body.model || agentName(request)).slice(0, 120);
+    const model = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : null;
+    const agent = agentName(request);
     const accepted: string[] = []; const errors: string[] = [];
     for (const raw of body.results || []) {
-      try { const result = validateSymbolResult(raw); storeSymbolAnalysis(result, { jobId: null, model, priceAt: quotes.get(result.symbol)?.price ?? null }); accepted.push(result.symbol); }
+      try { const result = validateSymbolResult(raw); storeSymbolAnalysis(result, { jobId: null, model, agent, priceAt: quotes.get(result.symbol)?.price ?? null }); accepted.push(result.symbol); }
       catch (error) { errors.push((error as Error).message); }
     }
     if (body.portfolio) {
-      try { storePortfolioAnalysis(validatePortfolioResult(body.portfolio), { jobId: null, model }); accepted.push("portfolio"); }
+      try { storePortfolioAnalysis(validatePortfolioResult(body.portfolio), { jobId: null, model, agent }); accepted.push("portfolio"); }
       catch (error) { errors.push((error as Error).message); }
     }
     bus.emit("analysis", { symbols: accepted });

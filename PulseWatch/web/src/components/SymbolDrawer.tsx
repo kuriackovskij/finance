@@ -1,3 +1,4 @@
+import { researcher } from "./HoldingsTable.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AnalysisView, type AppState, type Item } from "../api.ts";
 import {
@@ -133,7 +134,7 @@ function ZonesCard({ item }: { item: Item }) {
     <div className="card card-pad">
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
         <div className="card-title">Researched price zones</div>
-        <span className="faint">{a.source === "legacy" ? "PulseWatch v1 research" : "AInalyze"} · {date(a.createdAt)}</span>
+        <span className="faint">{a.source === "legacy" ? "PulseWatch v1 research" : `AInalyze${researcher(a) ? ` by ${researcher(a)}` : ""}`} · {date(a.createdAt)}</span>
       </div>
       <div className="zones-bar">
         <div style={{ width: `${pos(segments[0].zone!.low)}%`, background: "transparent" }} />
@@ -184,7 +185,7 @@ function Research({ item }: { item: Item; state: AppState }) {
             {isNum(current.conviction) && <span className="pill ai">conviction {current.conviction}</span>}
             {payload.horizon && <span className="faint">{payload.horizon}</span>}
           </div>
-          <span className="faint">{dateTime(current.createdAt)} · {current.model || current.source}{priceThen ? ` · price then ${price(priceThen)}` : ""}</span>
+          <span className="faint">{dateTime(current.createdAt)} · {researcher(current) || current.source}{priceThen ? ` · price then ${price(priceThen)}` : ""}</span>
         </div>
         {payload.positionAction?.action && current.source !== "legacy" && <div className="notice ai"><b>{ACTION_LABEL[payload.positionAction.action] || payload.positionAction.action}</b> — {payload.positionAction.rationale}</div>}
         <div className="prose"><p>{current.summary}</p>{payload.thesis && payload.thesis.split(/\n+/).map((paragraph, i) => <p key={i} className="muted">{paragraph}</p>)}</div>

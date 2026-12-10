@@ -98,6 +98,43 @@ a:hover { text-decoration: underline; }
 .nav button:hover { color: var(--text-1); }
 .nav button.active { background: var(--surface-1); color: var(--text-1); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
 .topbar-spacer { flex: 1; }
+.top-stats { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.top-stat { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--hairline); background: transparent; color: var(--text-2); font: inherit; font-size: 0.86em; white-space: nowrap; }
+button.top-stat { cursor: pointer; }
+button.top-stat:hover { background: var(--surface-3); color: var(--text-1); }
+.warn-text { color: var(--warn); font-weight: 620; }
+/* earnings countdown chip: colour by the soonest date */
+.earnings-chip-wrap { position: relative; display: inline-flex; }
+.earnings-chip { --tone: var(--accent); border-color: color-mix(in srgb, var(--tone) 55%, transparent); background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone); }
+.earnings-chip b { color: inherit; }
+.earnings-chip .earnings-label { opacity: 0.8; }
+.earnings-chip.later { --tone: var(--accent); }
+.earnings-chip.week { --tone: var(--up); }
+.earnings-chip.soon { --tone: var(--warn); }
+.earnings-chip.tomorrow { --tone: var(--down); background: color-mix(in srgb, var(--down) 18%, transparent); font-weight: 650; }
+.earnings-chip.today { --tone: var(--down); background: var(--down); border-color: var(--down); color: #fff; font-weight: 700; animation: earnings-alarm 1.1s ease-in-out infinite; }
+button.earnings-chip:hover { color: var(--tone); background: color-mix(in srgb, var(--tone) 20%, transparent); }
+button.earnings-chip.today:hover { color: #fff; background: var(--down); }
+.earnings-more { font-size: 0.85em; opacity: 0.85; }
+@keyframes earnings-alarm {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--down) 70%, transparent); filter: brightness(1); }
+  50% { box-shadow: 0 0 0 7px transparent, 0 0 16px 2px color-mix(in srgb, var(--down) 55%, transparent); filter: brightness(1.18); }
+}
+@media (prefers-reduced-motion: reduce) { .earnings-chip.today { animation: none; outline: 2px solid var(--down); outline-offset: 2px; } }
+.earnings-pop { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 470px; padding: 12px 12px 8px; border-radius: 12px; background: var(--surface-1); border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); }
+.earnings-pop::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; } /* hover bridge */
+.earnings-chip-wrap:hover .earnings-pop, .earnings-chip-wrap:focus-within .earnings-pop { display: grid; gap: 2px; }
+.earnings-row { display: grid; grid-template-columns: 10px 58px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); font: inherit; font-size: 0.9em; text-align: left; cursor: pointer; }
+.earnings-row:hover { background: var(--hover); }
+.earnings-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.earnings-dot.week, .earnings-in.week { --c: var(--up); } .earnings-dot.soon, .earnings-in.soon { --c: var(--warn); }
+.earnings-dot.tomorrow, .earnings-in.tomorrow, .earnings-dot.today, .earnings-in.today { --c: var(--down); }
+.earnings-dot.later, .earnings-in.later { --c: var(--accent); }
+.earnings-dot { background: var(--c); } .earnings-in { color: var(--c); font-weight: 650; white-space: nowrap; }
+.earnings-dot.today { animation: pulse 1.2s infinite; color: var(--down); }
+.earnings-when { white-space: nowrap; }
+@media (max-width: 1700px) { .top-stats > .top-stat:first-child { display: none; } }
+@media (max-width: 1450px) { .top-stats { display: none; } }
 .top-actions { display: flex; align-items: center; gap: 8px; }
 
 .page { padding: 22px 28px 40px; display: grid; gap: var(--gap); }

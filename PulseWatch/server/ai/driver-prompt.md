@@ -34,8 +34,10 @@ curl -s {{CURL_TLS}} -H "$AUTH" "$PW/api/agent/jobs/{{JOB_ID}}/prompt" > pw-bund
      ```sh
      # write the object to a file first (avoids shell-quoting problems), then:
      curl -s {{CURL_TLS}} -H "$AUTH" -H "Content-Type: application/json" \
-          --data @result.json "$PW/api/agent/jobs/{{JOB_ID}}/results"     # result.json = {"results":[{...}]}
+          --data @result.json "$PW/api/agent/jobs/{{JOB_ID}}/results"     # result.json = {"model":"<id>","results":[{...}]}
      ```
+   - `"model"` is the exact model id you are running as (e.g. `claude-opus-5-5`, `gpt-6.2-sol`), if you know it;
+     PulseWatch shows it next to each analysis. Leave it out rather than guessing.
    - Check the response. If `errors` is not empty, fix the object and post again. An error saying the symbol "is not
      part of this job" means the user removed it from the queue: skip it.
 3. If the portfolio review is required: fetch the bundle again (it now includes your fresh results), write ONE JSON

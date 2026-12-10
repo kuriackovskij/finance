@@ -84,6 +84,7 @@ export function buildState() {
       industry: info?.industry || analysis?.industry || null,
       marketCap: info?.marketCap ?? null,
       nextEarnings: info?.nextEarnings ?? null,
+      nextEarningsTiming: info?.nextEarningsTiming ?? null,
       alertAbove: row.alert_above, alertBelow: row.alert_below,
       notes: row.notes, pinned: Boolean(row.pinned), source: row.source, addedAt: row.created_at,
       quote: quote || null,
@@ -95,7 +96,7 @@ export function buildState() {
       analysis: analysis ? {
         id: analysis.id, rating: analysis.rating, conviction: analysis.conviction, fairValue: analysis.fairValue,
         summary: analysis.summary, createdAt: analysis.createdAt, zones: analysis.zones, idealBuy: analysis.idealBuy, idealSell: analysis.idealSell,
-        positionAction: analysis.positionAction, source: analysis.source,
+        positionAction: analysis.positionAction, source: analysis.source, agent: analysis.agent, model: analysis.model,
         upside: analysis.fairValue && quote ? (analysis.fairValue / quote.price - 1) * 100 : null,
       } : null,
       zone: zoneFor(analysis, quote?.ext?.price ?? quote?.price),

@@ -111,6 +111,12 @@ const migrations: string[] = [
     created_at INTEGER NOT NULL
   );
   `,
+  // 2: which agent produced an analysis (the configured agent name, e.g. "Claude Code (opus, high effort) via pw-watch"),
+  // separate from the model id the agent reports. Backfilled from the job that delivered it.
+  `
+  ALTER TABLE analyses ADD COLUMN agent TEXT;
+  UPDATE analyses SET agent = (SELECT agent FROM analysis_jobs WHERE analysis_jobs.id = analyses.job_id) WHERE job_id IS NOT NULL;
+  `,
 ];
 
 function migrate() {

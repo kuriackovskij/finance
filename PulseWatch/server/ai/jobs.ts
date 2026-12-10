@@ -17,7 +17,7 @@ type Zone = { low: number; high: number };
 export type Zones = { strongBuy?: Zone; buy?: Zone; hold?: Zone; profitTake?: Zone; sellReduce?: Zone };
 
 export type AnalysisView = {
-  id: number; symbol: string | null; kind: string; source: string; model: string | null; rating: string | null; conviction: number | null;
+  id: number; symbol: string | null; kind: string; source: string; model: string | null; agent: string | null; rating: string | null; conviction: number | null;
   fairValue: number | null; priceAt: number | null; summary: string; createdAt: number; jobId: number | null;
   zones?: Zones; idealBuy?: number; idealSell?: number; positionAction?: { action: string; rationale: string };
   sector?: string; industry?: string; payload: Record<string, unknown>;
@@ -145,12 +145,12 @@ export function validatePortfolioResult(raw: unknown) {
 
 // ───────────────────────────── storage ─────────────────────────────
 
-type AnalysisRow = { id: number; job_id: number | null; kind: string; symbol: string | null; source: string; model: string | null; rating: string | null; conviction: number | null; fair_value: number | null; price_at: number | null; summary: string; payload_json: string; created_at: number };
+type AnalysisRow = { id: number; job_id: number | null; kind: string; symbol: string | null; source: string; model: string | null; agent: string | null; rating: string | null; conviction: number | null; fair_value: number | null; price_at: number | null; summary: string; payload_json: string; created_at: number };
 
 function toView(row: AnalysisRow): AnalysisView {
   const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
   return {
-    id: row.id, symbol: row.symbol, kind: row.kind, source: row.source, model: row.model, rating: row.rating, conviction: row.conviction,
+    id: row.id, symbol: row.symbol, kind: row.kind, source: row.source, model: row.model, agent: row.agent, rating: row.rating, conviction: row.conviction,
     fairValue: row.fair_value, priceAt: row.price_at, summary: row.summary, createdAt: row.created_at, jobId: row.job_id,
     zones: payload.zones as Zones | undefined, idealBuy: payload.idealBuy as number | undefined, idealSell: payload.idealSell as number | undefined,
     positionAction: payload.positionAction as AnalysisView["positionAction"], sector: payload.sector as string | undefined, industry: payload.industry as string | undefined,
@@ -158,18 +158,18 @@ function toView(row: AnalysisRow): AnalysisView {
   };
 }
 
-export function storeSymbolAnalysis(result: ReturnType<typeof validateSymbolResult>, opts: { jobId: number | null; model: string | null; source?: string; priceAt?: number | null; createdAt?: number }) {
-  const info = db.prepare(`INSERT INTO analyses(job_id, kind, symbol, source, model, rating, conviction, fair_value, price_at, summary, payload_json, created_at)
-    VALUES(?, 'symbol', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    opts.jobId, result.symbol, opts.source || "agent", opts.model, result.rating, result.conviction, result.fairValue, opts.priceAt ?? null,
+export function storeSymbolAnalysis(result: ReturnType<typeof validateSymbolResult>, opts: { jobId: number | null; model: string | null; agent?: string | null; source?: string; priceAt?: number | null; createdAt?: number }) {
+  const info = db.prepare(`INSERT INTO analyses(job_id, kind, symbol, source, model, agent, rating, conviction, fair_value, price_at, summary, payload_json, created_at)
+    VALUES(?, 'symbol', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    opts.jobId, result.symbol, opts.source || "agent", opts.model, opts.agent ?? null, result.rating, result.conviction, result.fairValue, opts.priceAt ?? null,
     result.summary, JSON.stringify(result), opts.createdAt ?? Date.now(),
   );
   return Number(info.lastInsertRowid);
 }
 
-export function storePortfolioAnalysis(result: ReturnType<typeof validatePortfolioResult>, opts: { jobId: number | null; model: string | null }) {
-  const info = db.prepare(`INSERT INTO analyses(job_id, kind, symbol, source, model, rating, conviction, summary, payload_json, created_at)
-    VALUES(?, 'portfolio', NULL, 'agent', ?, ?, ?, ?, ?, ?)`).run(opts.jobId, opts.model, result.riskLevel, result.healthScore, result.summary, JSON.stringify(result), Date.now());
+export function storePortfolioAnalysis(result: ReturnType<typeof validatePortfolioResult>, opts: { jobId: number | null; model: string | null; agent?: string | null }) {
+  const info = db.prepare(`INSERT INTO analyses(job_id, kind, symbol, source, model, agent, rating, conviction, summary, payload_json, created_at)
+    VALUES(?, 'portfolio', NULL, 'agent', ?, ?, ?, ?, ?, ?, ?)`).run(opts.jobId, opts.model, opts.agent ?? null, result.riskLevel, result.healthScore, result.summary, JSON.stringify(result), Date.now());
   return Number(info.lastInsertRowid);
 }
 

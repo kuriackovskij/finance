@@ -10,8 +10,8 @@ type Notify = (text: string, kind?: "error" | "success" | "ai") => void;
  * remaining symbols; symbols can be removed one by one (or the whole job cancelled). Symbols disappear on their own
  * as the agent posts each result.
  */
-export function AiQueue({ jobs, agentLastSeen, onOpen, onChanged, notify }: {
-  jobs: JobView[]; agentLastSeen: number | null; onOpen: (symbol: string) => void; onChanged: () => void; notify: Notify;
+export function AiQueue({ jobs, agentLastSeen, agentName, onOpen, onChanged, notify }: {
+  jobs: JobView[]; agentLastSeen: number | null; agentName: string | null; onOpen: (symbol: string) => void; onChanged: () => void; notify: Notify;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -63,12 +63,12 @@ export function AiQueue({ jobs, agentLastSeen, onOpen, onChanged, notify }: {
             <div>
               <div style={{ fontWeight: 650 }}>AInalyze queue</div>
               <div className="faint" style={{ fontSize: "0.84em" }}>
-                <span className={`aiq-agent ${agentFresh ? "on" : ""}`} /> Agent {agentLastSeen ? `last seen ${ago(agentLastSeen)}` : "has not connected yet"}
+                <span className={`aiq-agent ${agentFresh ? "on" : ""}`} /> {agentName && agentLastSeen ? agentName : "Agent"} {agentLastSeen ? `last seen ${ago(agentLastSeen)}` : "has not connected yet"}
               </div>
             </div>
             <span className="pill ai" style={{ height: 22 }}>{waiting} waiting{portfolioPending ? " + portfolio" : ""}</span>
           </div>
-          {!active.length && <div className="aiq-empty">Nothing queued. Use <b>AInalyze all</b> or select rows and <b>AInalyze selected</b>.</div>}
+          {!active.length && <div className="aiq-empty">Nothing queued. Use <b>AInalyze all</b>, or tick rows and click <b>Selected</b> in the AInalyze box.</div>}
           <div className="aiq-list">
             {active.map(job => {
               const remaining = remainingOf(job);

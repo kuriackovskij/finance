@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, hydratePrefs, useLiveState, usePersistentState, type JobView, type LiveAlert } from "./api.ts";
 import { price } from "./format.ts";
 import { Icon } from "./components/ui.tsx";
-import { Kpis, MarketStatus, Sidebar } from "./components/Dashboard.tsx";
+import { Kpis, MarketStatus, Sidebar, TopStats } from "./components/Dashboard.tsx";
 import { HoldingsTable } from "./components/HoldingsTable.tsx";
 import { SymbolDrawer } from "./components/SymbolDrawer.tsx";
 import { TransactionDialog } from "./components/TransactionEditor.tsx";
@@ -62,6 +62,7 @@ function Main() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [jobs, setJobs] = useState<JobView[]>([]);
   const [agentLastSeen, setAgentLastSeen] = useState<number | null>(null);
+  const [agentName, setAgentName] = useState<string | null>(null);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem("pw.theme", theme); }, [theme]);
   useEffect(() => { document.documentElement.dataset.density = density; localStorage.setItem("pw.density", density); }, [density]);
@@ -72,7 +73,7 @@ function Main() {
     setTimeout(() => setToasts(current => current.filter(toast => toast.id !== id)), kind === "error" ? 8000 : 5000);
   }, []);
 
-  const loadJobs = useCallback(() => api<{ jobs: JobView[]; agentLastSeen: number | null }>("/api/ai/jobs").then(result => { setJobs(result.jobs); setAgentLastSeen(result.agentLastSeen); }).catch(() => undefined), []);
+  const loadJobs = useCallback(() => api<{ jobs: JobView[]; agentLastSeen: number | null; agentName: string | null }>("/api/ai/jobs").then(result => { setJobs(result.jobs); setAgentLastSeen(result.agentLastSeen); setAgentName(result.agentName); }).catch(() => undefined), []);
   useEffect(() => { void loadJobs(); const id = setInterval(loadJobs, 60_000); return () => clearInterval(id); }, [loadJobs]);
 
   const onAlert = useCallback((alert: LiveAlert) => {
@@ -104,6 +105,9 @@ function Main() {
     try {
       const job = await api<JobView>("/api/ai/jobs", { method: "POST", json: symbols?.length ? { symbols } : {} });
       notify(`AInalyze job #${job.id} queued for ${job.symbols.length} symbol${job.symbols.length === 1 ? "" : "s"}. Your agent will pick it up on its next check.`, "ai");
+      // untick what was just queued (functional update: the selection may have changed while the request ran)
+      const queued = new Set(job.symbols);
+      setSelected(current => (current.size ? new Set([...current].filter(symbol => !queued.has(symbol))) : current));
       void loadJobs();
     } catch (err) { notify((err as Error).message, "error"); }
   };
@@ -122,13 +126,12 @@ function Main() {
           <button className={page === "ai" ? "active" : ""} onClick={() => setPage("ai")}><Icon name="sparkles" size={15} /> AI research{state && state.openJobs > 0 ? <span className="pill ai" style={{ height: 18, padding: "0 6px" }}>{state.openJobs}</span> : null}</button>
         </nav>
         {state && <MarketStatus state={state} connected={connected} />}
+        {state && <TopStats state={state} onShowAi={() => setPage("ai")} onOpen={setOpenSymbol} />}
         <div className="topbar-spacer" />
         <AddSymbol onOpen={setOpenSymbol} notify={notify} />
         <div className="top-actions">
           <button className="btn" onClick={() => setDialog("import")}><Icon name="upload" size={15} /> Import CSV</button>
-          <AiQueue jobs={jobs} agentLastSeen={agentLastSeen} onOpen={setOpenSymbol} onChanged={loadJobs} notify={notify} />
-          <button className="btn ai" onClick={() => analyze()} title="Queue an analysis of every symbol for your AI agent"><Icon name="sparkles" size={15} /> AInalyze all</button>
-          <button className="btn ai-outline" onClick={() => analyze([...selected])} disabled={!selected.size} title="Select rows with the checkboxes first">AInalyze selected{selected.size ? ` (${selected.size})` : ""}</button>
+          <AiQueue jobs={jobs} agentLastSeen={agentLastSeen} agentName={agentName} onOpen={setOpenSymbol} onChanged={loadJobs} notify={notify} />
           <button className="btn icon ghost" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label="Toggle theme"><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
           <button className="btn icon ghost" onClick={() => setDialog("settings")} aria-label="Settings"><Icon name="settings" /></button>
         </div>
@@ -149,11 +152,11 @@ function Main() {
               <Kpis state={state} theme={theme} />
               <HoldingsTable state={state} selected={selected} setSelected={setSelected} onOpen={setOpenSymbol} onEdit={setEditSymbol} />
             </div>
-            <Sidebar state={state} jobs={jobs} agentLastSeen={agentLastSeen} selected={selected} onAnalyze={analyze} onOpen={setOpenSymbol} onCancelJob={cancelJob} onShowAi={() => setPage("ai")} />
+            <Sidebar state={state} jobs={jobs} agentLastSeen={agentLastSeen} agentName={agentName} selected={selected} onAnalyze={analyze} onOpen={setOpenSymbol} onCancelJob={cancelJob} onShowAi={() => setPage("ai")} />
           </div>
         )}
         {state && page === "analytics" && <AnalyticsView state={state} theme={theme} onOpen={setOpenSymbol} />}
-        {state && page === "ai" && <AiView state={state} jobs={jobs} agentLastSeen={agentLastSeen} onOpen={setOpenSymbol} onAnalyze={analyze} onCancelJob={cancelJob} />}
+        {state && page === "ai" && <AiView state={state} jobs={jobs} agentLastSeen={agentLastSeen} agentName={agentName} onOpen={setOpenSymbol} onAnalyze={analyze} onCancelJob={cancelJob} />}
         <footer className="faint" style={{ fontSize: "0.8em", textAlign: "center", paddingTop: 10 }}>
           PulseWatch · quotes via Alpaca IEX / TradingView (may be delayed) · logos via TradingView · AI research is educational, not financial advice
         </footer>

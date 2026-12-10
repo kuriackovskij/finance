@@ -31,7 +31,7 @@ export type Quote = {
 };
 
 export type SymbolMeta = {
-  sector?: string; industry?: string; marketCap?: number; nextEarnings?: number;
+  sector?: string; industry?: string; marketCap?: number; nextEarnings?: number; nextEarningsTiming?: "bmo" | "amc";
   logo?: string; description?: string; high52?: number; low52?: number; tvExchange?: string;
 };
 
@@ -157,7 +157,7 @@ async function tick() {
       health.tradingview = { name: "TradingView scanner", ok: true, lastOk: Date.now(), note: `${tvMap.size}/${symbols.length} symbols · extended hours & metadata` };
       for (const [symbol, quote] of tvMap) {
         meta.set(symbol, {
-          sector: quote.sector, industry: quote.industry, marketCap: quote.marketCap, nextEarnings: quote.nextEarnings,
+          sector: quote.sector, industry: quote.industry, marketCap: quote.marketCap, nextEarnings: quote.nextEarnings, nextEarningsTiming: quote.nextEarningsTiming,
           logo: quote.logo, description: quote.description, high52: quote.high52, low52: quote.low52, tvExchange: quote.exchange,
         });
       }

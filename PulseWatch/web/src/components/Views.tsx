@@ -1,3 +1,4 @@
+import { researcher } from "./HoldingsTable.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, usePersistentState, type AnalysisView, type AppState, type Item, type JobView } from "../api.ts";
 import { ACTION_LABEL, ago, date, dateTime, isNum, money, pct, plainPct, price, signedMoney, tone, ZONE_LABEL } from "../format.ts";
@@ -226,8 +227,8 @@ type PortfolioPayload = {
   actions?: Array<{ symbol: string; action: string; priority: string; rationale: string }>; risks?: string[]; opportunities?: string[];
 };
 
-export function AiView({ state, jobs, agentLastSeen, onOpen, onAnalyze, onCancelJob }: {
-  state: AppState; jobs: JobView[]; agentLastSeen: number | null; onOpen: (symbol: string) => void; onAnalyze: (symbols?: string[]) => void; onCancelJob: (id: number) => void;
+export function AiView({ state, jobs, agentLastSeen, agentName, onOpen, onAnalyze, onCancelJob }: {
+  state: AppState; jobs: JobView[]; agentLastSeen: number | null; agentName: string | null; onOpen: (symbol: string) => void; onAnalyze: (symbols?: string[]) => void; onCancelJob: (id: number) => void;
 }) {
   const [reviews, setReviews] = useState<AnalysisView[]>([]);
   const [index, setIndex] = useState(0);
@@ -245,7 +246,7 @@ export function AiView({ state, jobs, agentLastSeen, onOpen, onAnalyze, onCancel
             <div className="card-title" style={{ color: "var(--ai)" }}><Icon name="brain" size={16} /> Portfolio review <InfoTip title="Portfolio review" text="Written by your AI agent at the end of an “AInalyze all” run, using the fresh per-symbol research: health score (0–100), risk level, concentration warnings, prioritised actions, themes, risks and opportunities. Educational, not financial advice." /></div>
             {reviews.length > 0 && (
               <select className="input" style={{ width: 260, height: 32 }} value={index} onChange={event => setIndex(Number(event.target.value))}>
-                {reviews.map((entry, i) => <option key={entry.id} value={i}>{dateTime(entry.createdAt)} · {entry.model || "agent"}</option>)}
+                {reviews.map((entry, i) => <option key={entry.id} value={i}>{dateTime(entry.createdAt)} · {researcher(entry) || "agent"}</option>)}
               </select>
             )}
           </div>
@@ -314,7 +315,7 @@ export function AiView({ state, jobs, agentLastSeen, onOpen, onAnalyze, onCancel
           <div className="card-title">Run analysis</div>
           <button className="btn ai" onClick={() => onAnalyze()}><Icon name="sparkles" size={15} /> AInalyze all ({state.items.length})</button>
           {stale.length > 0 && <button className="btn ai-outline" onClick={() => onAnalyze(stale)}>Only missing / older than 30 days ({stale.length})</button>}
-          <div className="faint" style={{ fontSize: "0.86em", lineHeight: 1.5 }}>Agent {agentLastSeen ? `last checked in ${ago(agentLastSeen)}` : "has not connected yet — see Settings → AI agent"}.</div>
+          <div className="faint" style={{ fontSize: "0.86em", lineHeight: 1.5 }}>{agentName && agentLastSeen ? <b>{agentName}</b> : "Agent"} {agentLastSeen ? `last checked in ${ago(agentLastSeen)}` : "has not connected yet — see Settings → AI agent"}.</div>
         </div>
         <div className="card card-pad">
           <div className="card-title" style={{ marginBottom: 6 }}>Jobs</div>
