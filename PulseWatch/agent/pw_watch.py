@@ -8,7 +8,7 @@ Connects ANY agent CLI (Codex, Hermes Agent, Claude Code, Aider, a local LLM scr
 without burning tokens on polling.
 
   * Every POLL_SECONDS it peeks at PulseWatch (a plain HTTPS call, zero tokens). Nothing queued → sleep.
-  * A job is queued → it claims the job, writes a driver prompt (agent/AGENT_PROMPT.md) and starts your agent ONCE.
+  * A job is queued → it claims the job, fetches the driver prompt and starts your agent ONCE in a scratch folder.
   * While the agent runs it keeps the job's lease alive, and stops the agent if you cancel the job in the UI.
   * Agent exits early → one retry for the remaining symbols, then the job is marked failed (never an endless loop).
 
@@ -27,8 +27,11 @@ Configuration (environment variables or a .env-style file passed with --env FILE
   POLL_SECONDS         default 60
   JOB_TIMEOUT_MINUTES  default 180 — the agent is stopped after this
   MAX_ATTEMPTS         default 2 runs per job
+  LOG_MAX_MB / LOG_KEEP  log rotation for --log (default 5 MB, 2 old files)
 
-Run:  python3 pw_watch.py [--env FILE] [--once]      # --once: check, handle queued jobs, exit (for cron)
+Run:  python3 pw_watch.py [--env FILE] [--once] [--log FILE]
+        --once        check, handle queued jobs, exit (for cron); silent while idle
+        --log FILE    write to FILE (incl. the agent's output), rotated at LOG_MAX_MB (default 5), keeping LOG_KEEP (2)
       python3 pw_watch.py --env FILE --check      # diagnose connectivity, certificate, token and AGENT_CMD
 """
 from __future__ import annotations
@@ -36,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import signal
 import ssl
 import subprocess
@@ -67,7 +71,45 @@ def first_word(command: str) -> str:
         return command.split()[0] if command.split() else ""
 
 
+LOG_PATH: Path | None = None
+
+
+def open_log(path: str) -> None:
+    """Send this process's stdout/stderr (and the agent's output, which inherits them) to a size-limited log file."""
+    global LOG_PATH
+    LOG_PATH = Path(path).resolve()
+    rotate_log(reopen=True)
+
+
+def rotate_log(reopen: bool = False) -> None:
+    """Rotates watcher.log → watcher.log.1 → … when it exceeds LOG_MAX_MB (default 5), keeping LOG_KEEP (default 2)."""
+    if LOG_PATH is None:
+        return
+    max_bytes = float(os.environ.get("LOG_MAX_MB", "5")) * 1024 * 1024
+    keep = max(0, int(os.environ.get("LOG_KEEP", "2")))
+    try:
+        size = LOG_PATH.stat().st_size
+    except FileNotFoundError:
+        size = 0
+    if size > max_bytes:
+        for index in range(keep, 0, -1):
+            source = LOG_PATH if index == 1 else LOG_PATH.with_name(f"{LOG_PATH.name}.{index - 1}")
+            if source.exists():
+                source.replace(LOG_PATH.with_name(f"{LOG_PATH.name}.{index}"))
+        if keep == 0:
+            LOG_PATH.unlink(missing_ok=True)
+        reopen = True
+    if reopen:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        fd = os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.close(fd)
+
+
 def log(*parts: object) -> None:
+    rotate_log()
     print(time.strftime("%Y-%m-%d %H:%M:%S"), *parts, flush=True)
 
 
@@ -134,15 +176,18 @@ def render_prompt(pw: PulseWatch, job: dict) -> str:
 def run_agent(pw: PulseWatch, job: dict, attempt: int) -> str:
     """Runs the agent once. Returns 'exited', 'cancelled' or 'timeout'."""
     job_id = job["id"]
-    prompt_file = Path(tempfile.gettempdir()) / f"pulsewatch-job-{job_id}-prompt.md"
+    # Each run gets its own scratch folder as working directory; the agent keeps its files there and never has to delete
+    # anything (clean-up commands like rm are what approval reviewers tend to block). Removed afterwards.
+    workdir = Path(tempfile.mkdtemp(prefix=f"pulsewatch-job-{job_id}-"))
+    prompt_file = workdir / "pulsewatch-prompt.md"
     prompt_file.write_text(render_prompt(pw, job))
     command = os.environ["AGENT_CMD"].replace("{prompt_file}", shlex.quote(str(prompt_file))).replace("{job_id}", str(job_id))
-    env = {**os.environ, "PW_JOB_ID": str(job_id), "PW_PROMPT_FILE": str(prompt_file)}
+    env = {**os.environ, "PW_JOB_ID": str(job_id), "PW_PROMPT_FILE": str(prompt_file), "PW_WORKDIR": str(workdir)}
     if env.get("PULSEWATCH_CA"):
         env["PULSEWATCH_CA"] = str(Path(env["PULSEWATCH_CA"]).resolve())
     timeout = float(os.environ.get("JOB_TIMEOUT_MINUTES", "180")) * 60
     log(f"job #{job_id}: starting agent (attempt {attempt}) for {len(remaining(job))} symbol(s)")
-    proc = subprocess.Popen(command, shell=True, env=env, start_new_session=True)
+    proc = subprocess.Popen(command, shell=True, env=env, cwd=workdir, start_new_session=True)
     started = time.time()
     last_beat = 0.0
     try:
@@ -168,7 +213,7 @@ def run_agent(pw: PulseWatch, job: dict, attempt: int) -> str:
         log(f"job #{job_id}: agent exited with code {proc.returncode}")
         return "exited"
     finally:
-        prompt_file.unlink(missing_ok=True)
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def stop(proc: subprocess.Popen) -> None:
@@ -304,11 +349,14 @@ def main() -> None:
         if "--once" in args:
             return  # the previous run is still busy with a job: nothing to do
         sys.exit("Another pw_watch.py with this config is already running (cron job or service). Stop it first.")
+    if "--log" in args:
+        open_log(args[args.index("--log") + 1])
     if not os.environ.get("AGENT_CMD"):
         sys.exit("AGENT_CMD is required, e.g. AGENT_CMD='codex exec \"$(cat {prompt_file})\"'")
     pw = PulseWatch()
     poll = max(15, int(os.environ.get("POLL_SECONDS", "60")))
-    log(f"pw-watch → {pw.base} as '{pw.name}', checking every {poll}s (no tokens are used while idle)")
+    if "--once" not in args:  # cron runs stay silent unless there is a job or an error (keeps the log small)
+        log(f"pw-watch → {pw.base} as '{pw.name}', checking every {poll}s (no tokens are used while idle)")
     while True:
         try:
             status, job = pw.call("GET", "/api/agent/jobs/next")

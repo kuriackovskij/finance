@@ -194,6 +194,14 @@ The script:
 4. installs the cron entry or service, replacing any earlier one;
 5. writes `uninstall.sh`.
 
+**Log:** `watcher.log` (cron, launchd, plain background process) is rotated by the watcher at *Max log size*
+(default 5 MB), keeping `watcher.log.1` and `.2`. Idle cron checks write nothing. Only jobs and errors are logged, plus
+the agent's own output. The Linux background service logs to journald, which rotates on its own.
+
+**Scratch folder:** each run starts the agent in a fresh temporary folder, which is its working directory, and the
+watcher deletes that folder afterwards. The agent never has to run `rm`. Approval reviewers tend to block clean-up
+commands like that, which is why Codex once reported "cleanup could not be completed".
+
 Re-running it is safe. `pw_watch.py` holds a lock per config, so a cron run that overlaps a long job exits immediately
 and two agents never work at the same time.
 
@@ -202,7 +210,7 @@ Agent commands the setup uses (model and effort flags are inserted when set):
 | Agent | `AGENT_CMD` |
 | --- | --- |
 | Claude Code | `claude -p "$(cat {prompt_file})" --allowedTools "Bash(curl:*) Bash(python3:*) Read Write WebSearch WebFetch"` (+ `--model`, `--effort`) |
-| OpenAI Codex CLI | `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -c web_search='"live"' "$(cat {prompt_file})"` (+ `-m`, `-c model_reasoning_effort='"…"'`). `exec` defaults to a read-only sandbox without network, so these flags give curl network access and turn on live web search. |
+| OpenAI Codex CLI | `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -c web_search='"live"' "$(cat {prompt_file})"` (+ `-m`, `-c model_reasoning_effort='"…"'`). `exec` defaults to a read-only sandbox without network, so these flags give curl network access and turn on live web search. `approval_policy="never"` is needed since Codex CLI 0.174: `exec` no longer forces it, so an unattended run would otherwise fail with "approval request failed". Commands still stay inside the sandbox. |
 | Hermes Agent | `hermes chat --query-file {prompt_file} --oneshot -Q --yolo` (+ `-m`, `--reasoning`). The prompt is read verbatim, the CLI answers and exits, and `--yolo` is needed because nobody is there to approve tool calls. |
 
 Manual setup still works: `GET /api/agent/watcher.py` (with the token), `GET /cert.pem`, a `watch.env` like

@@ -25,6 +25,8 @@ export type AgentSetupConfig = {
   checkMinutes: number;
   timeoutMinutes: number;
   maxAttempts: number;
+  /** watcher.log is rotated at this size (MB); 2 older files are kept */
+  logMaxMb: number;
 };
 
 type AgentSpec = {
@@ -56,7 +58,8 @@ export const AGENTS: Record<Exclude<AgentKind, "custom">, AgentSpec> = {
       { label: "Codex models", url: "https://developers.openai.com/codex/models" },
     ],
     // exec defaults to a read-only sandbox without network: curl to PulseWatch needs workspace-write + network, research needs live web search
-    command: `codex exec {model}{effort}--skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -c web_search='"live"' "$(cat {prompt_file})"`,
+    // approval_policy=never: an unattended run must never wait for (or be refused by) an approval reviewer
+    command: `codex exec {model}{effort}--skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -c approval_policy='"never"' -c web_search='"live"' "$(cat {prompt_file})"`,
   },
   hermes: {
     label: "Hermes Agent", bin: "hermes", install: "see https://hermes-agent.nousresearch.com (then run `hermes setup`)",
@@ -73,7 +76,7 @@ export const AGENTS: Record<Exclude<AgentKind, "custom">, AgentSpec> = {
 
 export const DEFAULT_SETUP: AgentSetupConfig = {
   url: "", agent: "claude", model: "", effort: "", customCmd: "", name: "", installDir: "~/pulsewatch-agent",
-  service: "cron", checkMinutes: 1, timeoutMinutes: 180, maxAttempts: 2,
+  service: "cron", checkMinutes: 1, timeoutMinutes: 180, maxAttempts: 2, logMaxMb: 5,
 };
 
 const clampInt = (value: unknown, min: number, max: number, fallback: number) => {
@@ -103,6 +106,7 @@ export function normalizeSetup(raw: Partial<AgentSetupConfig>): AgentSetupConfig
     checkMinutes: clampInt(cfg.checkMinutes, 1, 60, 1),
     timeoutMinutes: clampInt(cfg.timeoutMinutes, 5, 24 * 60, 180),
     maxAttempts: clampInt(cfg.maxAttempts, 1, 5, 2),
+    logMaxMb: clampInt(cfg.logMaxMb, 1, 500, 5),
   };
 }
 
@@ -147,7 +151,7 @@ function cronSection(cfg: AgentSetupConfig) {
 command -v crontab >/dev/null 2>&1 || die "crontab is not available on this machine; generate the script with run mode 'Background service' instead"
 remove_service
 CRON_PATH="$(printf '%s' "$PATH" | tr -d "'%")"
-CRON_LINE="${cronSchedule(cfg.checkMinutes)} cd \"$PW_DIR\" && PATH='$CRON_PATH' \"$PY\" -u pw_watch.py --env watch.env --once >> watcher.log 2>&1 # pulsewatch-agent"
+CRON_LINE="${cronSchedule(cfg.checkMinutes)} cd \"$PW_DIR\" && PATH='$CRON_PATH' \"$PY\" -u pw_watch.py --env watch.env --once --log watcher.log >> watcher.log 2>&1 # pulsewatch-agent"
 { crontab -l 2>/dev/null | grep -v '# pulsewatch-agent' || true; echo "$CRON_LINE"; } | crontab -
 ok "Cron job installed: checks PulseWatch ${every(cfg.checkMinutes)}."
 echo "    schedule:   crontab -l | grep pulsewatch-agent"
@@ -173,7 +177,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
 <plist version="1.0"><dict>
   <key>Label</key><string>$PW_LABEL</string>
   <key>ProgramArguments</key><array>
-    <string>$(xml "$PY")</string><string>-u</string><string>$(xml "$PW_DIR/pw_watch.py")</string><string>--env</string><string>$(xml "$PW_DIR/watch.env")</string>
+    <string>$(xml "$PY")</string><string>-u</string><string>$(xml "$PW_DIR/pw_watch.py")</string><string>--env</string><string>$(xml "$PW_DIR/watch.env")</string><string>--log</string><string>$(xml "$PW_DIR/watcher.log")</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$PW_DIR")</string>
   <key>EnvironmentVariables</key><dict>
@@ -219,7 +223,7 @@ PW_EOF_UNIT
   echo "    restart:    systemctl --user restart pulsewatch-agent"
 else
   if [ -f watcher.pid ]; then kill "$(cat watcher.pid)" 2>/dev/null || true; fi
-  nohup "$PY" -u "$PW_DIR/pw_watch.py" --env "$PW_DIR/watch.env" >> "$PW_DIR/watcher.log" 2>&1 &
+  nohup "$PY" -u "$PW_DIR/pw_watch.py" --env "$PW_DIR/watch.env" --log "$PW_DIR/watcher.log" >> "$PW_DIR/watcher.log" 2>&1 &
   echo $! > watcher.pid
   ok "Watcher started in the background (pid $(cat watcher.pid)). No launchd/systemd here: re-run this script after a reboot, or use run mode 'Cron job'."
   echo "    log:        tail -f \"$PW_DIR/watcher.log\""
@@ -233,7 +237,7 @@ function manualSection(cfg: AgentSetupConfig) {
 remove_cron
 remove_service
 ok "Installed. Start the watcher yourself (tmux/screen/your own scheduler); it checks ${every(cfg.checkMinutes)}:"
-echo "    \"$PY\" -u \"$PW_DIR/pw_watch.py\" --env \"$PW_DIR/watch.env\""
+echo "    \"$PY\" -u \"$PW_DIR/pw_watch.py\" --env \"$PW_DIR/watch.env\" --log \"$PW_DIR/watcher.log\""
 `;
 }
 
@@ -251,6 +255,8 @@ export function buildSetupScript(cfg: AgentSetupConfig, inputs: { token: string;
     `POLL_SECONDS=${cfg.checkMinutes * 60}`,
     `JOB_TIMEOUT_MINUTES=${cfg.timeoutMinutes}`,
     `MAX_ATTEMPTS=${cfg.maxAttempts}`,
+    `LOG_MAX_MB=${cfg.logMaxMb}`,
+    "LOG_KEEP=2",
   ].filter(Boolean).join("\n");
   const dir = cfg.installDir.startsWith("~/") ? `"$HOME"/${sq(cfg.installDir.slice(2))}` : sq(cfg.installDir);
   const mode = cfg.service === "cron" ? `cron job, ${every(cfg.checkMinutes)}` : cfg.service === "service" ? "background service" : "manual start";

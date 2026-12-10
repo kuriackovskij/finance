@@ -138,7 +138,7 @@ const STORAGE_LABEL: Record<string, string> = {
 type AgentKind = "claude" | "codex" | "hermes" | "custom";
 type SetupConfig = {
   url: string; agent: AgentKind; model: string; effort: string; customCmd: string; name: string; installDir: string;
-  service: "cron" | "service" | "none"; checkMinutes: number; timeoutMinutes: number; maxAttempts: number;
+  service: "cron" | "service" | "none"; checkMinutes: number; timeoutMinutes: number; maxAttempts: number; logMaxMb: number;
 };
 type SetupInfo = { config: SetupConfig; remote: Settings["agent"]["remote"]; agents: Array<{
   id: AgentKind; label: string; install: string; command: string; modelFlag: string;
@@ -255,10 +255,11 @@ function RemoteAgentSetup({ notify, copy }: { notify: Notify; copy: (text: strin
       </div>
       <details>
         <summary className="muted" style={{ cursor: "pointer", fontSize: "0.9em" }}>Advanced</summary>
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 10, marginTop: 10 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: 10, marginTop: 10 }}>
           <label className="field">Install folder on the agent machine<input className="input" value={cfg.installDir} onChange={event => set({ installDir: event.target.value })} /></label>
           <label className="field">Job timeout (minutes)<input className="input" type="number" min={5} value={cfg.timeoutMinutes} onChange={event => set({ timeoutMinutes: Number(event.target.value) })} /></label>
           <label className="field">Attempts per job<input className="input" type="number" min={1} max={5} value={cfg.maxAttempts} onChange={event => set({ maxAttempts: Number(event.target.value) })} /></label>
+          <label className="field" title="watcher.log is rotated when it reaches this size; 2 older files (watcher.log.1, .2) are kept. With the Linux background service the log goes to journald instead.">Max log size (MB)<input className="input" type="number" min={1} max={500} value={cfg.logMaxMb ?? 5} onChange={event => set({ logMaxMb: Number(event.target.value) })} /></label>
         </div>
       </details>
       <div className="faint" style={{ fontSize: "0.84em" }}>Agent command: <code style={{ wordBreak: "break-all" }}>{preview || "—"}</code>{spec && <> · install: {spec.install}</>}</div>

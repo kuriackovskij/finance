@@ -4,6 +4,10 @@ You are working for PulseWatch, a private investor's self-hosted portfolio track
 research on **{{COUNT}} symbol(s): {{SYMBOLS}}**. Portfolio review also required: **{{PORTFOLIO}}**.
 The job is already claimed for you. Work through the steps below, then stop.
 
+**Working folder:** you were started in a scratch folder created for this job. Keep every file you create there
+(relative paths like `pw-bundle.json`, never `/tmp` or your home folder), and do not delete anything: the watcher
+removes the whole folder after you exit. That way no clean-up command needs approval.
+
 ## How to talk to PulseWatch
 
 Use `curl` in the shell. The token is in the environment variable `PULSEWATCH_TOKEN`. Always reference it as
@@ -43,7 +47,7 @@ curl -s {{CURL_TLS}} -H "$AUTH" "$PW/api/agent/jobs/{{JOB_ID}}/prompt" > pw-bund
 3. If the portfolio review is required: fetch the bundle again (it now includes your fresh results), write ONE JSON
    object matching `schemas.portfolio` following `portfolio.system` and `portfolio.prompt`, and post it as
    `{"portfolio": {...}}` to the same `/results` URL.
-4. Stop. The job completes automatically once everything is in. Delete `pw-bundle.json` and `result.json`.
+4. Stop. The job completes automatically once everything is in. Leave your files where they are (no `rm`).
 
 ## Rules
 
