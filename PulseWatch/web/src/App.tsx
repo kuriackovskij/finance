@@ -9,6 +9,7 @@ import { TransactionDialog } from "./components/TransactionEditor.tsx";
 import { AddSymbol, ExportMspDialog, ImportDialog, SettingsDialog } from "./components/Dialogs.tsx";
 import { AiView, AnalyticsView } from "./components/Views.tsx";
 import { AiQueue } from "./components/AiQueue.tsx";
+import { CashDialog } from "./components/Cash.tsx";
 
 type Toast = { id: number; text: string; kind?: "error" | "success" | "ai" };
 type Page = "dashboard" | "analytics" | "ai";
@@ -58,7 +59,7 @@ function Main() {
   const [openSymbol, setOpenSymbol] = useState<string | null>(null);
   const [editSymbol, setEditSymbol] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [dialog, setDialog] = useState<"import" | "export" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"import" | "export" | "settings" | "cash" | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [jobs, setJobs] = useState<JobView[]>([]);
   const [agentLastSeen, setAgentLastSeen] = useState<number | null>(null);
@@ -149,8 +150,8 @@ function Main() {
         {state && page === "dashboard" && (
           <div className="dash-grid">
             <div className="stack">
-              <Kpis state={state} theme={theme} />
-              <HoldingsTable state={state} selected={selected} setSelected={setSelected} onOpen={setOpenSymbol} onEdit={setEditSymbol} />
+              <Kpis state={state} theme={theme} onCash={() => setDialog("cash")} />
+              <HoldingsTable state={state} selected={selected} setSelected={setSelected} onOpen={setOpenSymbol} onEdit={setEditSymbol} onCash={() => setDialog("cash")} />
             </div>
             <Sidebar state={state} jobs={jobs} agentLastSeen={agentLastSeen} agentName={agentName} selected={selected} onAnalyze={analyze} onOpen={setOpenSymbol} onCancelJob={cancelJob} onShowAi={() => setPage("ai")} />
           </div>
@@ -166,6 +167,7 @@ function Main() {
       {openItem && state && <SymbolDrawer item={openItem} state={state} theme={theme} onClose={() => setOpenSymbol(null)} onAnalyze={analyze} notify={notify} />}
       {dialog === "import" && <ImportDialog onClose={() => setDialog(null)} notify={notify} onExport={() => setDialog("export")} />}
       {dialog === "export" && state && <ExportMspDialog onClose={() => setDialog(null)} symbolCount={state.items.length} watchCount={state.summary.watching} />}
+      {dialog === "cash" && <CashDialog onClose={() => setDialog(null)} notify={notify} onOpenSymbol={symbol => { setDialog(null); setOpenSymbol(symbol); }} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} notify={notify} density={density} setDensity={setDensity} />}
 
       <div className="toasts" aria-live="polite">

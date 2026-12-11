@@ -117,6 +117,27 @@ const migrations: string[] = [
   ALTER TABLE analyses ADD COLUMN agent TEXT;
   UPDATE analyses SET agent = (SELECT agent FROM analysis_jobs WHERE analysis_jobs.id = analyses.job_id) WHERE job_id IS NOT NULL;
   `,
+  // 3: cash in the brokerage account. A ledger, not a single number, so every change is accountable. Balance = entries
+  // in entry order; a 'set' entry (manual overwrite) resets the running balance to its value.
+  `
+  CREATE TABLE cash_ledger (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('deposit','withdrawal','buy','sell','set')),
+    amount     REAL,              -- signed change; NULL for 'set'
+    balance    REAL,              -- the new balance for 'set'
+    lot_id     INTEGER,           -- the trade this entry belongs to (buy debit, sell credit, withdrawal of proceeds)
+    symbol     TEXT,
+    at         TEXT NOT NULL,     -- effective date (ISO)
+    note       TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX cash_ledger_lot ON cash_ledger(lot_id);
+  -- Trades removed by a CSV import (merge or rebuild) or by deleting a symbol keep their cash entries (unlinked), so the
+  -- balance never changes behind the user's back. The transaction editor deletes linked entries explicitly instead.
+  CREATE TRIGGER lots_unlink_cash AFTER DELETE ON lots BEGIN
+    UPDATE cash_ledger SET lot_id = NULL WHERE lot_id = OLD.id;
+  END;
+  `,
 ];
 
 function migrate() {

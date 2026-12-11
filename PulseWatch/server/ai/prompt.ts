@@ -7,7 +7,7 @@ import { portfolioResultSchema, symbolResultSchema } from "./schema.ts";
 import { analysesForJob } from "./jobs.ts";
 import { buildPortfolioContext } from "./context.ts";
 
-export const PROMPT_VERSION = "2026-12-10.1";
+export const PROMPT_VERSION = "2026-12-11.1";
 
 const money = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined || !Number.isFinite(value) ? "n/a" : `$${value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
@@ -30,13 +30,24 @@ These are defaults; widen them for highly volatile or speculative names and narr
 
 Rating guidance: strong_buy / buy when the price is meaningfully below fair value AND the thesis is intact; hold near fair value; reduce / sell when the price is well above fair value or the thesis is broken. conviction (0-100) reflects source quality, analyst agreement and how much you had to estimate. If credible current data cannot be verified, still return the object but set conviction ≤ 25 and explain what is missing — never invent numbers. Use null where a value is genuinely unknown.
 
-Keep two questions apart. The rating, fair value and zones are about the SECURITY alone: would you buy it at this price regardless of who owns it? positionAction is about THIS investor: one of start | add | hold | trim | exit | avoid | watch, with a one-to-three sentence rationale. Decide it from the rating AND the "Portfolio context" section: current weight vs equal weight and vs the largest positions, sector/industry overlap with other holdings, correlation and risk contribution, unrealized P/L and holding history. A good stock can still be "hold" or "trim" because the position or its sector is already large or moves with several other holdings; a fair one can be "start" small because it diversifies. When you suggest start/add/trim, give a target size in % of the portfolio (and roughly how many shares) in the rationale. Do not recommend trades the portfolio context makes unreasonable without saying why.
+Keep two questions apart. The rating, fair value and zones are about the SECURITY alone: would you buy it at this price regardless of who owns it? positionAction is about THIS investor: one of start | add | hold | trim | exit | avoid | watch, with a one-to-three sentence rationale. Decide it from the rating AND the "Portfolio context" section: current weight vs equal weight and vs the largest positions, sector/industry overlap with other holdings, correlation and risk contribution, unrealized P/L and holding history. A good stock can still be "hold" or "trim" because the position or its sector is already large or moves with several other holdings; a fair one can be "start" small because it diversifies. Do not recommend trades the portfolio context makes unreasonable without saying why.
+
+Make positionAction executable, never just "sell" or "reduce":
+- amountUsd and shares: the size of the trade at the current price (null for hold / watch / avoid), and the target weight in % of the portfolio in the rationale.
+- moves: where the money comes from and goes to, as {from, to, amountUsd}; "CASH" is the cash in the brokerage account (see "Cash and reinvestment" in the prompt).
+  · trim / exit: say where the proceeds go: into named holdings or watch-list symbols that are better value now (prefer the reinvestment candidates listed, or others you researched), and/or to CASH to keep as a reserve. Example: trim AKAM by $4,000 (≈ 36 shares): $2,500 → MSFT, $1,500 → CASH.
+  · start / add: say how it is funded: from CASH (never more than the available cash) and/or by trimming a named holding.
+  · The moves must add up to amountUsd. Mention the resulting cash level when it changes materially.
 
 Cite every source you relied on with a working URL and its publication/data date. Keep "summary" under ~600 characters — it is shown in a hover tooltip.
 
 Output: ONLY the JSON object, no markdown fences, no commentary. This is educational research for a private dashboard, not personalised financial advice.`;
 
-export const PORTFOLIO_SYSTEM_PROMPT = `You are PulseWatch's portfolio strategist. You receive a private investor's current holdings, watch-only symbols, and the per-symbol research PulseWatch has collected. Assess the portfolio as a whole: diversification (sector, theme, single-name and factor concentration), quality, valuation vs fair values, risk level, and what deserves attention first. Be concrete and reference symbols. Output ONLY a JSON object matching the schema. Educational, not personalised financial advice.`;
+export const PORTFOLIO_SYSTEM_PROMPT = `You are PulseWatch's portfolio strategist. You receive a private investor's current holdings, the cash in their brokerage account, watch-only symbols, and the per-symbol research PulseWatch has collected. Assess the portfolio as a whole: diversification (sector, theme, single-name and factor concentration), quality, valuation vs fair values, cash level, risk level, and what deserves attention first. Be concrete and reference symbols.
+
+Every action must be executable: give amountUsd and moves ({from, to, amountUsd}; "CASH" = brokerage cash). Trims/exits say where the proceeds go (named symbols and/or CASH); starts/adds say how they are funded (CASH, never more than is available, and/or trimming a named holding). Taken together the actions must not spend more cash than exists. cashPlan states what to do with the available cash (deploy into which symbols, how much, or keep as a reserve and why) and the cash level afterwards.
+
+Output ONLY a JSON object matching the schema. Educational, not personalised financial advice.`;
 
 type Item = AppState["items"][number];
 
@@ -61,7 +72,7 @@ export function symbolPrompt(item: Item, state: AppState, context = buildPortfol
   lines.push("## Investor's position");
   if (p && p.shares > 0) {
     lines.push(`- Holds ${p.shares} shares at an average cost of ${money(p.avgCost)} (cost basis ${money(p.costBasis)}), first bought ${p.firstBuy?.slice(0, 10) ?? "n/a"}.`);
-    lines.push(`- Market value ${money(p.value)}; unrealized ${money(p.unrealized)} (${pct(p.unrealizedPct)}); ${p.weight.toFixed(1)}% of a ${money(state.summary.marketValue, 0)} portfolio.`);
+    lines.push(`- Market value ${money(p.value)}; unrealized ${money(p.unrealized)} (${pct(p.unrealizedPct)}); ${p.weight.toFixed(1)}% of a ${money(state.summary.totalValue, 0)} portfolio.`);
   } else {
     lines.push("- Not held — on the watchlist only. positionAction should be start / watch / avoid.");
   }
@@ -86,14 +97,15 @@ export function portfolioPrompt(state: AppState, jobId: number | null) {
   const watching = state.items.filter(item => !item.position || item.position.shares === 0);
   const fresh = jobId ? analysesForJob(jobId) : new Map();
   const ratingFor = (item: Item) => {
-    const result = fresh.get(item.symbol) as { rating?: string; fairValue?: number; positionAction?: { action?: string } } | undefined;
-    if (result) return `${result.rating} · FV ${money(result.fairValue)} · ${result.positionAction?.action ?? ""}`;
+    const result = fresh.get(item.symbol) as { rating?: string; fairValue?: number; positionAction?: { action?: string; amountUsd?: number | null } } | undefined;
+    if (result) return `${result.rating} · FV ${money(result.fairValue)} · ${result.positionAction?.action ?? ""}${result.positionAction?.amountUsd ? ` ${money(result.positionAction.amountUsd, 0)}` : ""}`;
     return item.analysis ? `${item.analysis.rating} · FV ${money(item.analysis.fairValue)} (earlier)` : "not analysed";
   };
   const lines: string[] = [];
   lines.push(`# Portfolio review — ${new Date().toISOString().slice(0, 10)}`);
   const s = state.summary;
-  lines.push(`Market value ${money(s.marketValue, 0)} · cost basis ${money(s.costBasis, 0)} · unrealized ${money(s.unrealized, 0)} (${pct(s.unrealizedPct)}) · realized ${money(s.realized, 0)} · today ${money(s.dayChange, 0)} (${pct(s.dayChangePct)}).`);
+  lines.push(`Portfolio value ${money(s.totalValue, 0)} = holdings ${money(s.marketValue, 0)} + cash in the brokerage account ${money(s.cash, 0)} (${s.cashWeight.toFixed(1)}%). Cost basis ${money(s.costBasis, 0)} · unrealized ${money(s.unrealized, 0)} (${pct(s.unrealizedPct)}) · realized ${money(s.realized, 0)} · today ${money(s.dayChange, 0)} (${pct(s.dayChangePct)}).`);
+  lines.push(`Available cash to deploy: ${money(s.cash, 0)}. Weights below are % of the total portfolio value including cash.`);
   const top5 = held.slice(0, 5).reduce((sum, item) => sum + item.position!.weight, 0);
   lines.push(`${held.length} holdings, top-5 weight ${top5.toFixed(1)}%. ${watching.length} watch-only symbols.`);
   lines.push("");

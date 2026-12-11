@@ -77,6 +77,14 @@ holdings list (computed once per bundle from PulseWatch's data):
 - **P/L and history:** unrealized P/L and its share of the portfolio total, today's move, number of transactions,
   holding period, realized P/L, where the average cost sits in the 52-week range.
 - **The latest portfolio review:** its action and any concentration warning for this symbol.
+- **Cash and reinvestment:** cash available in the brokerage account (and how many shares of this symbol it buys),
+  the best-value buy-rated symbols from PulseWatch's research as reinvestment candidates, and the watch-list symbols.
+  Weights everywhere are shares of the total portfolio including cash.
+
+`positionAction` must be executable: `amountUsd`, `shares` and `moves`, e.g.
+`[{"from":"AKAM","to":"MSFT","amountUsd":2500},{"from":"AKAM","to":"CASH","amountUsd":1500}]` for "trim AKAM by
+$4,000: $2,500 into MSFT, keep $1,500 as cash". `CASH` is the brokerage cash, and starts/adds say how they are funded.
+The portfolio review gives the same per action, plus a `cashPlan` for the available cash.
 
 The system prompt keeps two things apart. The rating and fair value judge the **security**. `positionAction` judges
 **this investor**: weight, overlap, correlation and P/L, with a target size in % and shares whenever it suggests

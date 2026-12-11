@@ -10,8 +10,19 @@ const nullableNumber = { type: ["number", "null"] };
 export const RATINGS = ["strong_buy", "buy", "hold", "reduce", "sell"] as const;
 export const ACTIONS = ["start", "add", "hold", "trim", "exit", "avoid", "watch"] as const;
 
+/** One money movement: trim AKAM $3,000 into MSFT = { from: "AKAM", to: "MSFT", amountUsd: 3000 }. "CASH" = brokerage cash. */
+const move = {
+  type: "object", additionalProperties: false, required: ["from", "to", "amountUsd"],
+  properties: {
+    from: { type: "string", description: "Ticker sold/trimmed, or CASH (available brokerage cash)" },
+    to: { type: "string", description: "Ticker bought/added, or CASH (keep the proceeds in the brokerage account)" },
+    amountUsd: { type: "number", description: "Dollar amount moved (> 0)" },
+  },
+};
+const moves = { type: "array", items: move, description: "Where the money comes from and goes to. Empty for hold/watch/avoid." };
+
 export const symbolResultSchema = {
-  $id: "pulsewatch.symbol-analysis.v2",
+  $id: "pulsewatch.symbol-analysis.v3",
   type: "object",
   additionalProperties: false,
   required: [
@@ -48,8 +59,14 @@ export const symbolResultSchema = {
     },
     risks: { type: "array", items: { type: "string" } },
     positionAction: {
-      type: "object", additionalProperties: false, required: ["action", "rationale"],
-      properties: { action: { type: "string", enum: ACTIONS }, rationale: { type: "string" } },
+      type: "object", additionalProperties: false, required: ["action", "rationale", "amountUsd", "shares", "moves"],
+      properties: {
+        action: { type: "string", enum: ACTIONS },
+        rationale: { type: "string", description: "1-3 sentences: what to do, how much, funded from / proceeds to where, and why" },
+        amountUsd: { ...nullableNumber, description: "Size of the suggested trade in USD (null for hold/watch/avoid)" },
+        shares: { ...nullableNumber, description: "Approximate number of shares for that amount at the current price" },
+        moves,
+      },
     },
     earnings: {
       type: "object", additionalProperties: false, required: ["nextDate", "lastQuarter"],
@@ -63,10 +80,10 @@ export const symbolResultSchema = {
 } as const;
 
 export const portfolioResultSchema = {
-  $id: "pulsewatch.portfolio-analysis.v2",
+  $id: "pulsewatch.portfolio-analysis.v3",
   type: "object",
   additionalProperties: false,
-  required: ["asOf", "summary", "healthScore", "riskLevel", "diversification", "concentrationWarnings", "themes", "actions", "risks", "opportunities"],
+  required: ["asOf", "summary", "healthScore", "riskLevel", "diversification", "concentrationWarnings", "themes", "actions", "cashPlan", "risks", "opportunities"],
   properties: {
     asOf: { type: "string" },
     summary: { type: "string", description: "3-6 sentence overview of the whole portfolio" },
@@ -78,17 +95,21 @@ export const portfolioResultSchema = {
     actions: {
       type: "array",
       items: {
-        type: "object", additionalProperties: false, required: ["symbol", "action", "priority", "rationale"],
-        properties: { symbol: { type: "string" }, action: { type: "string", enum: ACTIONS }, priority: { type: "string", enum: ["high", "medium", "low"] }, rationale: { type: "string" } },
+        type: "object", additionalProperties: false, required: ["symbol", "action", "priority", "rationale", "amountUsd", "moves"],
+        properties: {
+          symbol: { type: "string" }, action: { type: "string", enum: ACTIONS }, priority: { type: "string", enum: ["high", "medium", "low"] }, rationale: { type: "string" },
+          amountUsd: nullableNumber, moves,
+        },
       },
     },
+    cashPlan: { type: "string", description: "What to do with the available cash (deploy into which symbols and how much, or keep as a reserve) and the resulting cash level" },
     risks: { type: "array", items: { type: "string" } },
     opportunities: { type: "array", items: { type: "string" }, description: "Watchlist names that look most attractive right now and why" },
   },
 } as const;
 
 export const submissionSchema = {
-  $id: "pulsewatch.submission.v2",
+  $id: "pulsewatch.submission.v3",
   description: "POST /api/agent/jobs/{id}/results — send any subset; call as many times as you like.",
   type: "object",
   properties: {

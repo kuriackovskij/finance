@@ -275,3 +275,78 @@ test("analyses record the agent that claimed the job (configured name) and the m
   const item = buildState().items.find(entry => entry.symbol === "NAMEX")!;
   assert.equal(item.analysis?.agent, watcher);
 });
+
+test("cash ledger: deposits, trades paid from / kept as cash, withdrawals, overwrite, edits, imports never change it", async () => {
+  const Fastify = (await import("fastify")).default;
+  const { apiRoutes } = await import("../routes/api.ts");
+  const { cashBalance } = await import("../cash.ts");
+  const app = Fastify();
+  await app.register(apiRoutes);
+  db.exec("DELETE FROM cash_ledger");
+  db.prepare("INSERT OR IGNORE INTO symbols(symbol, name, source, created_at, updated_at) VALUES('CASHX', 'Cash Co', 'manual', 0, 0)").run();
+  const post = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, payload });
+  const balance = async () => (await app.inject({ url: "/api/cash" })).json().balance as number;
+
+  assert.equal((await post("/api/cash", { kind: "deposit", amount: 10000 })).statusCode, 200);
+  assert.equal(await balance(), 10000);
+  // default: buy paid from cash (cost incl. commission)
+  let res = await post("/api/symbols/CASHX/lots", { type: "BUY", shares: 10, price: 100, commission: 5, tradedAt: "2026-03-01T15:00:00Z" });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(await balance(), 10000 - 1005);
+  // external buy: cash untouched
+  await post("/api/symbols/CASHX/lots", { type: "BUY", shares: 5, price: 100, tradedAt: "2026-03-02T15:00:00Z", cash: "external" });
+  assert.equal(await balance(), 8995);
+  // sale kept as cash (default), sale withdrawn: net zero but recorded
+  await post("/api/symbols/CASHX/lots", { type: "SELL", shares: 2, price: 150, commission: 1, tradedAt: "2026-03-03T15:00:00Z" });
+  assert.equal(await balance(), 8995 + 299);
+  await post("/api/symbols/CASHX/lots", { type: "SELL", shares: 1, price: 150, tradedAt: "2026-03-04T15:00:00Z", cash: "withdraw" });
+  assert.equal(await balance(), 9294);
+  const kinds = ((await app.inject({ url: "/api/cash" })).json().history as Array<{ kind: string }>).map(entry => entry.kind);
+  assert.deepEqual(kinds.slice(0, 2), ["withdrawal", "sell"]);
+
+  // editing a trade's price updates its cash entry in place; the mode is kept
+  const lots = (await app.inject({ url: "/api/symbols/CASHX/lots" })).json() as Array<{ id: number; type: string; shares: number; price: number; commission: number; traded_at: string; cash: string }>;
+  const firstBuy = lots.find(lot => lot.type === "BUY" && lot.cash === "cash")!;
+  const edited = lots.map(lot => ({ id: lot.id, type: lot.type, shares: lot.shares, price: lot.id === firstBuy.id ? 90 : lot.price, commission: lot.commission, tradedAt: lot.traded_at }));
+  res = await app.inject({ method: "PUT", url: "/api/symbols/CASHX/lots", payload: { lots: edited } });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(await balance(), 9294 + 100); // 10 sh × $10 cheaper
+  // deleting a trade in the editor undoes its cash effect
+  res = await app.inject({ method: "PUT", url: "/api/symbols/CASHX/lots", payload: { lots: edited.filter(lot => lot.id !== firstBuy.id) } });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(await balance(), 9394 + 905);
+
+  // overwrite resets the running balance; later entries add to it
+  await post("/api/cash", { kind: "set", amount: 5000 });
+  await post("/api/cash", { kind: "withdrawal", amount: 250 });
+  assert.equal(await balance(), 4750);
+  assert.equal((await post("/api/cash", { kind: "withdrawal", amount: -5 })).statusCode, 400);
+
+  // a CSV import that removes trades keeps the balance (entries are unlinked, not deleted)
+  db.exec("DELETE FROM lots WHERE symbol = 'CASHX'");
+  assert.equal(cashBalance(), 4750);
+  // trade-linked entries can't be deleted from the cash history; manual ones can
+  const history = (await app.inject({ url: "/api/cash" })).json().history as Array<{ id: number; kind: string; linked: boolean }>;
+  const manual = history.find(entry => entry.kind === "withdrawal" && !entry.linked)!;
+  assert.equal((await app.inject({ method: "DELETE", url: `/api/cash/${manual.id}` })).statusCode, 200);
+  assert.equal(cashBalance(), 5000);
+
+  // portfolio value and weights include cash
+  const { buildState } = await import("../state.ts");
+  const s = buildState().summary;
+  assert.equal(s.cash, 5000);
+  assert.equal(s.totalValue, s.marketValue + 5000);
+});
+
+test("AI results keep executable moves (from/to symbol or CASH with $) and the portfolio cash plan", async () => {
+  const { validatePortfolioResult } = await import("../ai/jobs.ts");
+  const result = validateSymbolResult({
+    symbol: "AKAM", rating: "hold", fairValue: 100, summary: "ok",
+    positionAction: { action: "trim", rationale: "Too large", amountUsd: 4000, shares: 36, moves: [{ from: "AKAM", to: "MSFT", amountUsd: 2500 }, { from: "akam", to: "cash", amountUsd: 1500 }, { from: "X", to: "X", amountUsd: 1 }, { from: "AKAM", to: "AMD", amountUsd: -3 }] },
+  });
+  assert.equal(result.positionAction.amountUsd, 4000);
+  assert.deepEqual(result.positionAction.moves, [{ from: "AKAM", to: "MSFT", amountUsd: 2500 }, { from: "AKAM", to: "CASH", amountUsd: 1500 }]);
+  const review = validatePortfolioResult({ summary: "ok", cashPlan: "Deploy $3k into MSFT", actions: [{ symbol: "AMD", action: "start", priority: "high", rationale: "x", amountUsd: 2000, moves: [{ from: "CASH", to: "AMD", amountUsd: 2000 }] }] });
+  assert.equal(review.cashPlan, "Deploy $3k into MSFT");
+  assert.deepEqual(review.actions[0].moves, [{ from: "CASH", to: "AMD", amountUsd: 2000 }]);
+});

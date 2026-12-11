@@ -1,4 +1,5 @@
 import { researcher } from "./HoldingsTable.tsx";
+import { Moves, type Move } from "./Cash.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, usePersistentState, type AnalysisView, type AppState, type Item, type JobView } from "../api.ts";
 import { ACTION_LABEL, ago, date, dateTime, isNum, money, pct, plainPct, price, signedMoney, tone, ZONE_LABEL } from "../format.ts";
@@ -136,7 +137,7 @@ export function AnalyticsView({ state, theme, onOpen }: { state: AppState; theme
         </div>
         <div style={{ padding: "0 12px 12px" }}><PortfolioChart data={history} theme={theme} mode={mode} height="chart-box tall" /></div>
         <div style={{ padding: "0 20px 18px" }} className="stats">
-          <Stat label="Market value" value={money(s.marketValue, 0)} sub={`cost ${money(s.costBasis, 0)}`} tip="Current value of all holdings at the latest prices. “cost” is your cost basis: what you paid for the shares you still hold." />
+          <Stat label="Market value" value={money(s.marketValue, 0)} sub={`cost ${money(s.costBasis, 0)} · cash ${money(s.cash, 0)}`} tip="Current value of all holdings at the latest prices. “cost” is your cost basis: what you paid for the shares you still hold. “cash” is the cash in the brokerage account (not included in this figure; the portfolio value on the dashboard includes it)." />
           <Stat label="Unrealized" value={signedMoney(s.unrealized, 0)} className={tone(s.unrealized)} sub={pct(s.unrealizedPct)} tip="Market value minus cost basis: your paper gain or loss now, in $ and as a return on cost." />
           {first && last && !history?.intraday && <Stat label={`P/L change · ${range}`} value={signedMoney((last.pnl ?? 0) - (first.pnl ?? 0), 0)} className={tone((last.pnl ?? 0) - (first.pnl ?? 0))} sub="market moves only, excl. new buys" tip="How much your unrealized P/L changed over the selected range. Money you added through new buys is excluded; only price moves count." />}
           {stats && <Stat label="Max drawdown" value={`${stats.maxDrawdownPts.toFixed(1)} pts`} className="down" sub={`${date(stats.drawdownFrom)} → ${date(stats.drawdownTo)}`} tip={<>The largest peak-to-trough fall of your return % in the range, in percentage points. Example: from +12% to −3% is −15 pts.{"\n\n"}Measured on return (not $ value), so new buys don't hide or exaggerate it. The dates show when the peak and the low happened.</>} />}
@@ -224,7 +225,7 @@ export function AnalyticsView({ state, theme, onOpen }: { state: AppState; theme
 
 type PortfolioPayload = {
   healthScore?: number | null; riskLevel?: string; summary?: string; diversification?: string; concentrationWarnings?: string[]; themes?: string[];
-  actions?: Array<{ symbol: string; action: string; priority: string; rationale: string }>; risks?: string[]; opportunities?: string[];
+  actions?: Array<{ symbol: string; action: string; priority: string; rationale: string; amountUsd?: number | null; moves?: Move[] }>; cashPlan?: string; risks?: string[]; opportunities?: string[];
 };
 
 export function AiView({ state, jobs, agentLastSeen, agentName, onOpen, onAnalyze, onCancelJob }: {
@@ -260,6 +261,7 @@ export function AiView({ state, jobs, agentLastSeen, agentName, onOpen, onAnalyz
               </div>
               <div className="prose"><p>{payload.summary}</p>{payload.diversification && <p className="muted">{payload.diversification}</p>}</div>
               {payload.concentrationWarnings && payload.concentrationWarnings.length > 0 && <div className="notice warn">{payload.concentrationWarnings.map((warning, i) => <div key={i}>⚠ {warning}</div>)}</div>}
+              {payload.cashPlan && <div className="notice ai"><b><Icon name="wallet" size={14} /> Cash plan</b> · {payload.cashPlan}</div>}
               {payload.actions && payload.actions.length > 0 && (
                 <table className="mini-table">
                   <thead><tr><th>Priority</th><th>Symbol</th><th>Action</th><th>Why</th></tr></thead>
@@ -267,8 +269,8 @@ export function AiView({ state, jobs, agentLastSeen, agentName, onOpen, onAnalyz
                     <tr key={i} onClick={() => onOpen(action.symbol)} style={{ cursor: "pointer" }}>
                       <td><span className={`pill ${action.priority === "high" ? "down" : action.priority === "medium" ? "warn" : ""}`} style={{ height: 20 }}>{action.priority}</span></td>
                       <td><b>{action.symbol}</b></td>
-                      <td>{ACTION_LABEL[action.action] || action.action}</td>
-                      <td className="muted" style={{ whiteSpace: "normal" }}>{action.rationale}</td>
+                      <td className="nowrap">{ACTION_LABEL[action.action] || action.action}{action.amountUsd ? <div className="num faint">{money(action.amountUsd, 0)}</div> : null}</td>
+                      <td className="muted" style={{ whiteSpace: "normal" }}>{action.rationale}<Moves moves={action.moves} onOpen={onOpen} /></td>
                     </tr>
                   ))}</tbody>
                 </table>

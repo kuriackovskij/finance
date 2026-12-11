@@ -3,9 +3,11 @@ import { api, type Item } from "../api.ts";
 import { money, pct, price, shares as fmtShares, signedMoney, tone } from "../format.ts";
 import { Dialog, Icon } from "./ui.tsx";
 
-type Lot = { id: number; symbol: string; type: "BUY" | "SELL"; shares: number; price: number; commission: number; traded_at: string; notes: string; source: string };
+/** BUY: cash = paid from the brokerage cash, external = paid from outside. SELL: cash = proceeds kept, withdraw = taken out, none = not tracked */
+type CashMode = "cash" | "external" | "withdraw" | "none";
+type Lot = { id: number; symbol: string; type: "BUY" | "SELL"; shares: number; price: number; commission: number; traded_at: string; notes: string; source: string; cash?: CashMode };
 type Row = {
-  key: string; id?: number; type: "BUY" | "SELL"; shares: string; price: string; commission: string; date: string; notes: string; source: string;
+  key: string; id?: number; type: "BUY" | "SELL"; shares: string; price: string; commission: string; date: string; notes: string; source: string; cash: CashMode;
   origIso?: string; origDate?: string;
 };
 type Notify = (text: string, kind?: "error" | "success") => void;
@@ -25,11 +27,27 @@ function fromLot(lot: Lot): Row {
   return {
     key: `l${lot.id}`, id: lot.id, type: lot.type, shares: String(lot.shares), price: String(lot.price), commission: String(lot.commission || 0),
     date, notes: lot.notes || "", source: lot.source, origIso: lot.traded_at, origDate: date,
+    cash: lot.cash ?? (lot.type === "BUY" ? "external" : "none"),
   };
 }
 
 const num = (value: string) => (value.trim() === "" ? NaN : Number(value));
-const fingerprint = (rows: Row[]) => JSON.stringify(rows.map(r => [r.id ?? null, r.type, num(r.shares), num(r.price), num(r.commission || "0"), r.date, r.notes]));
+const fingerprint = (rows: Row[]) => JSON.stringify(rows.map(r => [r.id ?? null, r.type, num(r.shares), num(r.price), num(r.commission || "0"), r.date, r.notes, r.cash]));
+
+/** Net effect of the rows on the brokerage cash (same rules as server/cash.ts). */
+function cashEffect(rows: Row[]) {
+  return rows.reduce((sum, row) => {
+    const s = num(row.shares); const p = num(row.price); const c = num(row.commission || "0") || 0;
+    if (!(s > 0) || !(p >= 0)) return sum;
+    if (row.type === "BUY" && row.cash === "cash") return sum - (s * p + c);
+    if (row.type === "SELL" && row.cash === "cash") return sum + (s * p - c);
+    return sum; // external buy, withdrawn or untracked sale: no net change
+  }, 0);
+}
+const CASH_OPTIONS: Record<"BUY" | "SELL", Array<[CashMode, string, string]>> = {
+  BUY: [["cash", "From cash", "Paid from the cash in the brokerage account (cash goes down)"], ["external", "Paid externally", "New money from outside; the brokerage cash is not touched"]],
+  SELL: [["cash", "Keep as cash", "Proceeds stay in the brokerage account for reinvestment (cash goes up)"], ["withdraw", "Withdraw", "Proceeds are taken out of the account (recorded as sale + withdrawal)"]],
+};
 
 type Calc = {
   shares: number; avgCost: number; costBasis: number; realized: number; count: number;
@@ -72,7 +90,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
   item: Item; notify: Notify; onSaved?: () => void; onDirtyChange?: (dirty: boolean) => void; autoAdd?: boolean;
 }) {
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [initial, setInitial] = useState<{ fp: string; calc: Calc } | null>(null);
+  const [initial, setInitial] = useState<{ fp: string; calc: Calc; cashEffect: number; cash: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
@@ -81,9 +99,9 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
 
   const load = async () => {
     try {
-      const lots = await api<Lot[]>(endpoint);
+      const [lots, cash] = await Promise.all([api<Lot[]>(endpoint), api<{ balance: number }>("/api/cash")]);
       const loaded = lots.map(fromLot).reverse(); // oldest first reads naturally with the running position
-      setInitial({ fp: fingerprint(loaded), calc: calculate(loaded) });
+      setInitial({ fp: fingerprint(loaded), calc: calculate(loaded), cashEffect: cashEffect(loaded), cash: cash.balance });
       setRows(autoAdd && loaded.length === 0 ? [blankRow("BUY")] : loaded);
       setError(null);
     } catch (err) { notify((err as Error).message, "error"); }
@@ -97,7 +115,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
   function blankRow(type: "BUY" | "SELL"): Row {
     return {
       key: nextKey(), type, shares: "", price: quote ? String(Number(quote.toFixed(2))) : "", commission: "0",
-      date: toLocalInput(new Date().toISOString()), notes: "", source: "manual",
+      date: toLocalInput(new Date().toISOString()), notes: "", source: "manual", cash: "cash",
     };
   }
   const update = (key: string, patch: Partial<Row>) => setRows(current => current!.map(row => (row.key === key ? { ...row, ...patch } : row)));
@@ -121,7 +139,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
     try {
       const body = {
         lots: rows.map(row => ({
-          id: row.id, type: row.type, shares: num(row.shares), price: num(row.price), commission: num(row.commission || "0"), notes: row.notes,
+          id: row.id, type: row.type, shares: num(row.shares), price: num(row.price), commission: num(row.commission || "0"), notes: row.notes, cash: row.cash,
           // keep the exact original timestamp (seconds) unless the user changed the date
           tradedAt: row.origIso && row.date === row.origDate ? row.origIso : new Date(row.date).toISOString(),
         })),
@@ -152,6 +170,11 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
         <PreviewStat label="Unrealized" before={signedMoney(unrealized(before))} after={signedMoney(unrealized(calc))} afterClass={tone(unrealized(calc))} changed={unrealized(before) !== unrealized(calc)}
           sub={quote && calc.shares > 0 ? `${pct((quote / calc.avgCost - 1) * 100)} at ${price(quote)}` : undefined} />
         <PreviewStat label="Realized" before={signedMoney(before.realized)} after={signedMoney(calc.realized)} afterClass={tone(calc.realized)} changed={Math.abs(before.realized - calc.realized) > 0.005} />
+        {(() => {
+          const delta = cashEffect(rows) - initial.cashEffect;
+          return <PreviewStat label="Cash balance" before={money(initial.cash)} after={money(initial.cash + delta)} afterClass={initial.cash + delta < 0 ? "down" : ""} changed={Math.abs(delta) > 0.005}
+            sub={Math.abs(delta) > 0.005 ? undefined : "brokerage account"} />;
+        })()}
       </div>
 
       <div className="tx-grid-wrap" ref={tableRef}>
@@ -166,6 +189,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
               <th className="r" style={{ width: 104 }}>Commission</th>
               <th className="r" style={{ width: 120 }}>Total</th>
               <th className="r" style={{ width: 110 }}>Position</th>
+              <th style={{ width: 150 }} title="How the trade affects the cash in the brokerage account">Cash</th>
               <th>Notes</th>
               <th style={{ width: 70 }} />
             </tr>
@@ -184,7 +208,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
                   <td>
                     <div className="tx-type">
                       {(["BUY", "SELL"] as const).map(type => (
-                        <button key={type} type="button" className={row.type === type ? `on ${type.toLowerCase()}` : ""} onClick={() => update(row.key, { type })}>{type === "BUY" ? "Buy" : "Sell"}</button>
+                        <button key={type} type="button" className={row.type === type ? `on ${type.toLowerCase()}` : ""} onClick={() => update(row.key, { type, cash: CASH_OPTIONS[type].some(([mode]) => mode === row.cash) || (type === "SELL" && row.cash === "none") ? row.cash : "cash" })}>{type === "BUY" ? "Buy" : "Sell"}</button>
                       ))}
                     </div>
                   </td>
@@ -193,6 +217,12 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
                   <td><input className="cell r" inputMode="decimal" value={row.commission} placeholder="0" onChange={e => update(row.key, { commission: e.target.value.replace(",", ".") })} aria-label="Commission" /></td>
                   <td className="r num">{total === null ? <span className="faint">—</span> : money(total)}</td>
                   <td className="r num">{calc.running.has(row.key) ? fmtShares(calc.running.get(row.key)!) : <span className="faint">—</span>}</td>
+                  <td>
+                    <select className={`cell tx-cash ${row.cash}`} value={row.cash} onChange={e => update(row.key, { cash: e.target.value as CashMode })} aria-label="Cash" title={CASH_OPTIONS[row.type].find(([mode]) => mode === row.cash)?.[2] ?? "Imported sale: proceeds are not tracked in the cash balance"}>
+                      {CASH_OPTIONS[row.type].map(([mode, label, tip]) => <option key={mode} value={mode} title={tip}>{label}</option>)}
+                      {row.type === "SELL" && row.cash === "none" && <option value="none">Not tracked</option>}
+                    </select>
+                  </td>
                   <td><input className="cell" value={row.notes} placeholder={row.source !== "manual" ? `from ${row.source}` : ""} onChange={e => update(row.key, { notes: e.target.value })} aria-label="Notes" /></td>
                   <td className="r nowrap">
                     <button className="btn icon sm ghost" onClick={() => duplicate(row)} title="Duplicate row" aria-label="Duplicate"><Icon name="plus" size={14} /></button>
@@ -201,7 +231,7 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
                 </tr>
               );
             })}
-            {rows.length === 0 && <tr><td colSpan={10} className="empty" style={{ padding: 28 }}>No transactions — {item.symbol} is watch-only. Add a buy to turn it into a holding.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={11} className="empty" style={{ padding: 28 }}>No transactions — {item.symbol} is watch-only. Add a buy to turn it into a holding.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -222,9 +252,9 @@ export function TransactionEditor({ item, notify, onSaved, onDirtyChange, autoAd
 
 /** Whether a persisted row differs from what was loaded (used to highlight edited rows). */
 function initialRowChanged(row: Row, fp: string) {
-  const loaded = (JSON.parse(fp) as Array<[number | null, string, number, number, number, string, string]>).find(entry => entry[0] === row.id);
+  const loaded = (JSON.parse(fp) as Array<[number | null, string, number, number, number, string, string, string]>).find(entry => entry[0] === row.id);
   if (!loaded) return false;
-  return JSON.stringify(loaded) !== JSON.stringify([row.id ?? null, row.type, num(row.shares), num(row.price), num(row.commission || "0"), row.date, row.notes]);
+  return JSON.stringify(loaded) !== JSON.stringify([row.id ?? null, row.type, num(row.shares), num(row.price), num(row.commission || "0"), row.date, row.notes, row.cash]);
 }
 
 function PreviewStat({ label, before, after, changed, afterClass, sub }: { label: string; before: string; after: string; changed: boolean; afterClass?: string; sub?: string }) {

@@ -14,6 +14,7 @@ import { storageInfo } from "../storage.ts";
 import { analysisHistory, createJob, finishJob, getJob, jobView, listJobs, removeSymbolsFromJob } from "../ai/jobs.ts";
 import { agentToken, rotateAgentToken } from "../security.ts";
 import { importLegacy } from "../legacy.ts";
+import { addCashEntry, cashBalance, cashHistory, deleteCashEntry, deleteLotCash, lotCashModes, parseCashMode, syncLotCash } from "../cash.ts";
 import {
   AGENTS, DEFAULT_SETUP, agentCommand, buildSetupScript, createLink, linkCommand, normalizeSetup, pasteCommand, readWatcherSource,
   redeemLink, saveSetup, savedSetup, type AgentSetupConfig,
@@ -146,7 +147,9 @@ export async function apiRoutes(app: FastifyInstance) {
   // ───────────── transactions (lots) ─────────────
   app.get("/api/symbols/:symbol/lots", async request => {
     const symbol = cleanSymbol((request.params as { symbol: string }).symbol);
-    return db.prepare("SELECT id, symbol, type, shares, price, commission, traded_at, notes, source FROM lots WHERE symbol = ? ORDER BY traded_at DESC, id DESC").all(symbol);
+    const rows = db.prepare("SELECT id, symbol, type, shares, price, commission, traded_at, notes, source FROM lots WHERE symbol = ? ORDER BY traded_at DESC, id DESC").all(symbol) as Array<{ id: number; type: string }>;
+    const modes = lotCashModes(rows.map(row => row.id));
+    return rows.map(row => ({ ...row, cash: row.type === "BUY" && modes.get(row.id) === "none" ? "external" : modes.get(row.id) }));
   });
 
   const lotInput = (body: Record<string, unknown>) => {
@@ -165,10 +168,17 @@ export async function apiRoutes(app: FastifyInstance) {
       const position = positionsBySymbol().get(symbol);
       if (!position || position.shares + 1e-9 < lot.shares) throw httpError(400, `Cannot sell ${lot.shares}; only ${position?.shares ?? 0} held`);
     }
-    const info = db.prepare("INSERT INTO lots(symbol, type, shares, price, commission, traded_at, notes, source, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'manual', ?)")
-      .run(symbol, lot.type, lot.shares, lot.price, lot.commission, lot.traded_at, lot.notes, Date.now());
+    // cash: BUY "cash" (default: paid from the brokerage cash) | "external"; SELL "cash" (default: keep proceeds) | "withdraw"
+    const mode = parseCashMode((request.body as { cash?: unknown }).cash) ?? "cash";
+    const id = tx(() => {
+      const info = db.prepare("INSERT INTO lots(symbol, type, shares, price, commission, traded_at, notes, source, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'manual', ?)")
+        .run(symbol, lot.type, lot.shares, lot.price, lot.commission, lot.traded_at, lot.notes, Date.now());
+      const lotId = Number(info.lastInsertRowid);
+      syncLotCash({ id: lotId, symbol, ...lot }, mode);
+      return lotId;
+    });
     bus.emit("state");
-    return { id: Number(info.lastInsertRowid) };
+    return { id, cash: cashBalance() };
   });
 
   /**
@@ -187,7 +197,7 @@ export async function apiRoutes(app: FastifyInstance) {
       try {
         const id = raw.id === undefined || raw.id === null ? null : Number(raw.id);
         if (id !== null && !existing.has(id)) throw new Error("unknown transaction id");
-        return { id, ...lotInput(raw) };
+        return { id, ...lotInput(raw), cash: parseCashMode(raw.cash) };
       } catch (error) {
         throw httpError(400, `Row ${index + 1}: ${(error as Error).message}`);
       }
@@ -201,33 +211,60 @@ export async function apiRoutes(app: FastifyInstance) {
     tx(() => {
       const keep = new Set(rows.filter(row => row.id !== null).map(row => row.id));
       const del = db.prepare("DELETE FROM lots WHERE id = ?");
-      for (const id of existing) if (!keep.has(id)) del.run(id);
+      for (const id of existing) if (!keep.has(id)) { deleteLotCash(id); del.run(id); } // deleting a trade undoes its cash effect
       const update = db.prepare("UPDATE lots SET type = ?, shares = ?, price = ?, commission = ?, traded_at = ?, notes = ? WHERE id = ? AND symbol = ?");
       const insert = db.prepare("INSERT INTO lots(symbol, type, shares, price, commission, traded_at, notes, source, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'manual', ?)");
       for (const row of rows) {
-        if (row.id !== null) update.run(row.type, row.shares, row.price, row.commission, row.traded_at, row.notes, row.id, symbol);
-        else insert.run(symbol, row.type, row.shares, row.price, row.commission, row.traded_at, row.notes, now);
+        if (row.id !== null) {
+          update.run(row.type, row.shares, row.price, row.commission, row.traded_at, row.notes, row.id, symbol);
+          syncLotCash({ ...row, id: row.id, symbol }, row.cash); // keeps the current mode unless a new one was chosen
+        } else {
+          const lotId = Number(insert.run(symbol, row.type, row.shares, row.price, row.commission, row.traded_at, row.notes, now).lastInsertRowid);
+          syncLotCash({ ...row, id: lotId, symbol }, row.cash ?? "cash");
+        }
       }
     });
     bus.emit("state");
     const position = positionsBySymbol().get(symbol);
-    return { ok: true, transactions: rows.length, shares: position?.shares ?? 0, avgCost: position?.avgCost ?? 0 };
+    return { ok: true, transactions: rows.length, shares: position?.shares ?? 0, avgCost: position?.avgCost ?? 0, cash: cashBalance() };
   });
 
   app.put("/api/lots/:id", async request => {
     const id = Number((request.params as { id: string }).id);
     const lot = lotInput(request.body as Record<string, unknown>);
-    const result = db.prepare("UPDATE lots SET type = ?, shares = ?, price = ?, commission = ?, traded_at = ?, notes = ? WHERE id = ?")
-      .run(lot.type, lot.shares, lot.price, lot.commission, lot.traded_at, lot.notes, id);
-    if (!Number(result.changes)) throw httpError(404, "Transaction not found");
+    const mode = parseCashMode((request.body as { cash?: unknown }).cash);
+    tx(() => {
+      const row = db.prepare("SELECT symbol FROM lots WHERE id = ?").get(id) as { symbol: string } | undefined;
+      if (!row) throw httpError(404, "Transaction not found");
+      db.prepare("UPDATE lots SET type = ?, shares = ?, price = ?, commission = ?, traded_at = ?, notes = ? WHERE id = ?")
+        .run(lot.type, lot.shares, lot.price, lot.commission, lot.traded_at, lot.notes, id);
+      syncLotCash({ id, symbol: row.symbol, ...lot }, mode);
+    });
     bus.emit("state");
     return { ok: true };
   });
 
   app.delete("/api/lots/:id", async request => {
-    db.prepare("DELETE FROM lots WHERE id = ?").run(Number((request.params as { id: string }).id));
+    const id = Number((request.params as { id: string }).id);
+    tx(() => { deleteLotCash(id); db.prepare("DELETE FROM lots WHERE id = ?").run(id); });
     bus.emit("state");
     return { ok: true };
+  });
+
+  // ───────────── cash in the brokerage account ─────────────
+  app.get("/api/cash", async () => ({ balance: cashBalance(), history: cashHistory(300) }));
+
+  /** { kind: "deposit" | "withdrawal", amount > 0, at?, note? }  or  { kind: "set", amount: new balance, note? } */
+  app.post("/api/cash", async request => {
+    const id = addCashEntry((request.body || {}) as { kind: unknown; amount: unknown; at?: unknown; note?: unknown });
+    bus.emit("state");
+    return { id, balance: cashBalance() };
+  });
+
+  app.delete("/api/cash/:id", async request => {
+    deleteCashEntry(Number((request.params as { id: string }).id));
+    bus.emit("state");
+    return { balance: cashBalance() };
   });
 
   // ───────────── CSV import / export ─────────────

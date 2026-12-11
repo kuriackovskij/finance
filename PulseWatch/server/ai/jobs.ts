@@ -16,10 +16,13 @@ export type JobRow = {
 type Zone = { low: number; high: number };
 export type Zones = { strongBuy?: Zone; buy?: Zone; hold?: Zone; profitTake?: Zone; sellReduce?: Zone };
 
+export type Move = { from: string; to: string; amountUsd: number };
+export type PositionAction = { action: string; rationale: string; amountUsd?: number | null; shares?: number | null; moves?: Move[] };
+
 export type AnalysisView = {
   id: number; symbol: string | null; kind: string; source: string; model: string | null; agent: string | null; rating: string | null; conviction: number | null;
   fairValue: number | null; priceAt: number | null; summary: string; createdAt: number; jobId: number | null;
-  zones?: Zones; idealBuy?: number; idealSell?: number; positionAction?: { action: string; rationale: string };
+  zones?: Zones; idealBuy?: number; idealSell?: number; positionAction?: PositionAction;
   sector?: string; industry?: string; payload: Record<string, unknown>;
 };
 
@@ -27,6 +30,18 @@ export type AnalysisView = {
 
 const str = (value: unknown, max = 4000) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && value.trim() && Number.isFinite(Number(value)) ? Number(value) : null);
+/** [{from, to, amountUsd}] with tickers upper-cased and "CASH" for brokerage cash; invalid entries dropped. */
+function parseMoves(value: unknown): Move[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 12).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const m = item as Record<string, unknown>;
+    const ticker = (v: unknown) => { const t = str(v, 16).toUpperCase().replace(/^\$/, ""); return /^(CASH|BROKERAGE CASH|CASH BALANCE)$/.test(t) ? "CASH" : t; };
+    const from = ticker(m.from); const to = ticker(m.to); const amount = num(m.amountUsd);
+    return from && to && from !== to && amount !== null && amount > 0 ? [{ from, to, amountUsd: Math.round(amount * 100) / 100 }] : [];
+  });
+}
+
 const strList = (value: unknown, limit = 12, max = 600) => (Array.isArray(value) ? value.map(item => str(item, max)).filter(Boolean).slice(0, limit) : []);
 
 function cleanZone(value: unknown): Zone | undefined {
@@ -78,7 +93,7 @@ export function validateSymbolResult(raw: unknown, allowed?: Set<string>) {
   };
   const fallback = mechanicalZones(fairValue);
   const complete = Object.values(zones).every(Boolean);
-  const action = (input.positionAction || {}) as { action?: unknown; rationale?: unknown };
+  const action = (input.positionAction || {}) as { action?: unknown; rationale?: unknown; amountUsd?: unknown; shares?: unknown; moves?: unknown };
   const consensus = (input.analystConsensus || {}) as Record<string, unknown>;
   const earnings = (input.earnings || {}) as Record<string, unknown>;
   const conviction = num(input.conviction);
@@ -109,6 +124,9 @@ export function validateSymbolResult(raw: unknown, allowed?: Set<string>) {
     positionAction: {
       action: (ACTIONS as readonly string[]).includes(str(action.action, 10).toLowerCase()) ? str(action.action, 10).toLowerCase() : "watch",
       rationale: str(action.rationale, 1200),
+      amountUsd: num(action.amountUsd) !== null && num(action.amountUsd)! > 0 ? Math.round(num(action.amountUsd)! * 100) / 100 : null,
+      shares: num(action.shares) !== null && num(action.shares)! > 0 ? num(action.shares) : null,
+      moves: parseMoves(action.moves),
     },
     earnings: { nextDate: str(earnings.nextDate, 40) || null, lastQuarter: str(earnings.lastQuarter, 600) || null },
     sources: cleanSources(input.sources),
@@ -130,6 +148,7 @@ export function validatePortfolioResult(raw: unknown) {
     diversification: str(input.diversification, 2000),
     concentrationWarnings: strList(input.concentrationWarnings),
     themes: strList(input.themes),
+    cashPlan: str(input.cashPlan, 1500),
     risks: strList(input.risks),
     opportunities: strList(input.opportunities),
     actions: Array.isArray(input.actions) ? input.actions.slice(0, 30).flatMap(item => {
@@ -138,7 +157,8 @@ export function validatePortfolioResult(raw: unknown) {
       const symbol = str(a.symbol, 12).toUpperCase();
       if (!symbol) return [];
       const priority = str(a.priority, 10).toLowerCase();
-      return [{ symbol, action: str(a.action, 10).toLowerCase() || "watch", priority: ["high", "medium", "low"].includes(priority) ? priority : "medium", rationale: str(a.rationale, 1000) }];
+      const amount = num(a.amountUsd);
+      return [{ symbol, action: str(a.action, 10).toLowerCase() || "watch", priority: ["high", "medium", "low"].includes(priority) ? priority : "medium", rationale: str(a.rationale, 1000), amountUsd: amount !== null && amount > 0 ? amount : null, moves: parseMoves(a.moves) }];
     }) : [],
   };
 }

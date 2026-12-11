@@ -8,6 +8,18 @@ P/L analytics, a My Stocks Portfolio (Android) CSV importer and an **AInalyze** 
 * **All data lives in one host folder, `./data`** (database, settings, API keys, agent token, UI preferences, certificate, backups).
   It survives rebuilds, `docker compose down`, `down -v` and re-creating the container.
 
+## Cash in the brokerage account
+
+The portfolio value is holdings + cash. Cash is a ledger:
+- **Manual entries:** deposits and withdrawals, or an explicit overwrite to match your broker (greyed out until you
+  tick it).
+- **Buys** are paid from cash by default ("Paid externally" is the alternative).
+- **Sales** keep the proceeds as cash by default ("Withdraw" is the alternative).
+- **Edits:** editing or deleting a trade in the transaction editor updates its cash entry.
+- **CSV imports** (Merge or Rebuild) never change the balance.
+
+AInalyze sees the cash and names concrete moves: how much to trim and where the money goes, or how a buy is funded.
+
 ## Quick start (any Docker host)
 
 ```bash

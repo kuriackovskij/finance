@@ -42,8 +42,8 @@ export function researcher(a: { source: string; agent?: string | null; model?: s
   return parts.join(" · ");
 }
 
-export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit }: {
-  state: AppState; selected: Set<string>; setSelected: (next: Set<string>) => void; onOpen: (symbol: string) => void; onEdit: (symbol: string) => void;
+export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit, onCash }: {
+  state: AppState; selected: Set<string>; setSelected: (next: Set<string>) => void; onOpen: (symbol: string) => void; onEdit: (symbol: string) => void; onCash: () => void;
 }) {
   const [view, setView] = usePersistentState<View>("pw.view", "all");
   const [sort, setSort] = usePersistentState<{ key: SortKey; dir: 1 | -1 }>("pw.sort", { key: "value", dir: -1 });
@@ -102,7 +102,7 @@ export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit }: 
     const value = held.reduce((sum, item) => sum + (item.position!.value || 0), 0);
     const cost = held.reduce((sum, item) => sum + item.position!.costBasis, 0);
     const day = held.reduce((sum, item) => sum + (item.position!.dayChange || 0), 0);
-    return { count: list.length, value, cost, pnl: value - cost, day, weight: s.marketValue ? (value / s.marketValue) * 100 : 0 };
+    return { count: list.length, value, cost, pnl: value - cost, day, weight: s.totalValue > 0 ? (value / s.totalValue) * 100 : 0 };
   };
 
   return (
@@ -160,6 +160,15 @@ export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit }: 
           </tbody>
           {view !== "watch" && view !== "favourites" && s.holdings > 0 && (
             <tfoot>
+              <tr className="cash-row">
+                <td />
+                <td className="left"><button className="btn ghost sm" style={{ paddingLeft: 0 }} onClick={onCash} title="Record a deposit / withdrawal or set the balance"><Icon name="wallet" size={14} /> Cash · brokerage account <Icon name="edit" size={12} /></button></td>
+                <td /><td /><td /><td /><td />
+                <td><Flash value={s.cash} precision={0}><span className={s.cash < 0 ? "down" : ""}>{money(s.cash, 0)}</span></Flash></td>
+                <td />
+                <td>{s.totalValue > 0 ? `${s.cashWeight.toFixed(1)}%` : "—"}</td>
+                <td colSpan={5} />
+              </tr>
               <tr>
                 <td />
                 <td className="left">Portfolio total</td>
@@ -167,7 +176,7 @@ export function HoldingsTable({ state, selected, setSelected, onOpen, onEdit }: 
                 <td><div className="stack2"><Change value={s.dayChangePct} percent /><span className="sub"><Change value={s.dayChange} money digits={0} /></span></div></td>
                 <td /><td />
                 <td>{money(s.costBasis, 0)}</td>
-                <td><Flash value={s.marketValue} precision={0}>{money(s.marketValue, 0)}</Flash></td>
+                <td><Flash value={s.totalValue} precision={0}>{money(s.totalValue, 0)}</Flash></td>
                 <td><div className="stack2"><Flash value={s.unrealized} precision={0}><Change value={s.unrealized} money digits={0} /></Flash><span className="sub">{pct(s.unrealizedPct)}</span></div></td>
                 <td>100%</td>
                 <td colSpan={5} />

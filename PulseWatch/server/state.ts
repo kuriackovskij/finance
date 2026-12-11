@@ -6,6 +6,7 @@ import { storageInfo } from "./storage.ts";
 const storage = (() => { const info = storageInfo(); return { persistent: info.persistent, kind: info.kind, detail: info.detail }; })();
 import { barsFor, positionsBySymbol, technicals, type Technicals } from "./portfolio.ts";
 import { latestAnalyses, type AnalysisView } from "./ai/jobs.ts";
+import { cashBalance } from "./cash.ts";
 
 export type SymbolRow = {
   symbol: string; name: string; exchange: string; currency: string; logo_url: string | null;
@@ -103,7 +104,10 @@ export function buildState() {
     };
   });
 
-  for (const item of items) if (item.position && item.position.value !== null && marketValue) item.position.weight = (item.position.value / marketValue) * 100;
+  // Portfolio value = holdings + cash in the brokerage account; weights are shares of that total (holdings + cash = 100%)
+  const cash = cashBalance();
+  const totalValue = marketValue + cash;
+  for (const item of items) if (item.position && item.position.value !== null && totalValue > 0) item.position.weight = (item.position.value / totalValue) * 100;
 
   const portfolioAnalysis = analyses.get("__portfolio__") || null;
   const openJobs = db.prepare("SELECT COUNT(*) AS n FROM analysis_jobs WHERE status IN ('pending','in_progress')").get() as { n: number };
@@ -117,7 +121,9 @@ export function buildState() {
     clock: getClock(),
     providers: Object.values(health),
     summary: {
+      /** holdings only */
       marketValue, costBasis,
+      cash, totalValue, cashWeight: totalValue > 0 ? (cash / totalValue) * 100 : 0,
       unrealized: marketValue - costBasis,
       unrealizedPct: costBasis ? (marketValue / costBasis - 1) * 100 : 0,
       dayChange, dayChangePct: prevValue ? (dayChange / prevValue) * 100 : 0,

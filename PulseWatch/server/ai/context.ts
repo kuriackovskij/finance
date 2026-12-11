@@ -34,7 +34,10 @@ export function buildPortfolioContext(state: AppState) {
     const close = p.value === null || p.value === undefined ? lastClose(item.symbol) : null;
     valueOf.set(item.symbol, p.value ?? (close ? close * p.shares : p.costBasis));
   }
-  const total = [...valueOf.values()].reduce((a, b) => a + b, 0);
+  const invested = [...valueOf.values()].reduce((a, b) => a + b, 0);
+  const cash = state.summary.cash ?? 0;
+  // Weights are shares of the whole portfolio: holdings + cash in the brokerage account
+  const total = invested + Math.max(0, cash);
   const weightOf = (symbol: string) => (total ? ((valueOf.get(symbol) ?? 0) / total) * 100 : 0);
   const held = state.items.filter(item => valueOf.has(item.symbol)).sort((a, b) => weightOf(b.symbol) - weightOf(a.symbol));
   const estimated = held.some(item => item.position!.value === null || item.position!.value === undefined);
@@ -81,7 +84,13 @@ export function buildPortfolioContext(state: AppState) {
   const review = state.portfolioAnalysis;
   const reviewPayload = (review?.payload || {}) as { actions?: Array<{ symbol: string; action: string; priority?: string; rationale?: string }>; concentrationWarnings?: string[] };
   const totalCost = held.reduce((sum, item) => sum + item.position!.costBasis, 0);
-  const totalUnrealized = total - totalCost;
+  const totalUnrealized = invested - totalCost;
+
+  // Reinvestment candidates: the best value (upside to PulseWatch fair value) among researched symbols with a buy view
+  const candidates = state.items
+    .filter(item => item.analysis && (item.analysis.upside ?? 0) > 5 && (item.analysis.source === "legacy" || ["buy", "strong_buy"].includes(item.analysis.rating ?? "")))
+    .sort((a, b) => (b.analysis!.upside ?? 0) - (a.analysis!.upside ?? 0));
+  const watchOnly = state.items.filter(item => !valueOf.has(item.symbol)).map(item => item.symbol);
 
   function section(item: Item): string[] {
     const lines: string[] = [];
@@ -91,7 +100,7 @@ export function buildPortfolioContext(state: AppState) {
     if (!n) { lines.push("- The investor holds no positions yet; treat this as a first purchase decision."); return lines; }
 
     const largest = held.slice(0, 5).map(h => `${h.symbol} ${pc(weightOf(h.symbol))}`).join(", ");
-    lines.push(`- Portfolio: ${money(total)}${estimated ? " (some positions valued at the last close or cost — live quotes missing)" : ""} across ${n} holdings (+${state.summary.watching} watch-only); unrealized ${signed(totalUnrealized)} (${pc(totalCost ? (totalUnrealized / totalCost) * 100 : 0, 1)}). Equal weight would be ${pc(equalWeight)}; top-5 ${pc(held.slice(0, 5).reduce((s, h) => s + weightOf(h.symbol), 0))}; effective number of holdings ${(hhi ? 1 / hhi : 0).toFixed(1)} (1/HHI). Largest: ${largest}.`);
+    lines.push(`- Portfolio: ${money(total)}${estimated ? " (some positions valued at the last close or cost — live quotes missing)" : ""} = ${money(invested)} in ${n} holdings + ${money(cash)} cash (${pc(total ? (Math.max(0, cash) / total) * 100 : 0)}); +${state.summary.watching} watch-only symbols; unrealized ${signed(totalUnrealized)} (${pc(totalCost ? (totalUnrealized / totalCost) * 100 : 0, 1)}). Equal weight would be ${pc(equalWeight)}; top-5 ${pc(held.slice(0, 5).reduce((s, h) => s + weightOf(h.symbol), 0))}; effective number of holdings ${(hhi ? 1 / hhi : 0).toFixed(1)} (1/HHI). Largest: ${largest}.`);
 
     if (p) {
       const rank = held.findIndex(h => h.symbol === item.symbol) + 1;
@@ -150,6 +159,17 @@ export function buildPortfolioContext(state: AppState) {
       lines.push(`- History: previously held and fully sold; realized ${signed(item.position.realized)}.`);
     }
 
+    // Cash and where money could go: the inputs for positionAction.moves
+    lines.push("## Cash and reinvestment (for positionAction.amountUsd / moves)");
+    lines.push(`- Cash available in the brokerage account: ${money(cash)}${price && cash > 0 ? ` ≈ ${(cash / price).toFixed(cash / price < 10 ? 1 : 0)} shares of ${item.symbol} at ${money(price, 2)}` : ""}.${cash <= 0 ? " No cash: a start/add must be funded by trimming a named holding." : ""}`);
+    const others = candidates.filter(c => c.symbol !== item.symbol).slice(0, 6);
+    if (others.length) {
+      lines.push(`- Reinvestment candidates (best upside to PulseWatch fair value, buy-rated): ${others.map(c => `${c.symbol} ${c.analysis!.rating ? c.analysis!.rating.replace("_", " ") : "consensus"} ${c.analysis!.upside! >= 0 ? "+" : ""}${c.analysis!.upside!.toFixed(0)}% to FV, ${valueOf.has(c.symbol) ? `${pc(weightOf(c.symbol))} weight` : "not held"}`).join("; ")}.`);
+    } else {
+      lines.push("- No other symbol currently has a buy view with upside in PulseWatch; name a holding or watch-list symbol you consider better value, or keep proceeds as CASH.");
+    }
+    if (watchOnly.length) lines.push(`- Watch-list symbols (not held): ${watchOnly.slice(0, 15).join(", ")}${watchOnly.length > 15 ? ` +${watchOnly.length - 15} more` : ""}.`);
+
     // What the last portfolio-level review said about it
     if (review) {
       const action = reviewPayload.actions?.find(a => a.symbol === item.symbol);
@@ -163,5 +183,5 @@ export function buildPortfolioContext(state: AppState) {
     return lines;
   }
 
-  return { section, portfolioVol, sectorWeight, equalWeight };
+  return { section, portfolioVol, sectorWeight, equalWeight, cash, invested, total };
 }

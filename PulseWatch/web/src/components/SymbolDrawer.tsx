@@ -1,4 +1,5 @@
 import { researcher } from "./HoldingsTable.tsx";
+import { Moves, type Move } from "./Cash.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AnalysisView, type AppState, type Item } from "../api.ts";
 import {
@@ -159,7 +160,7 @@ type SymbolPayload = {
   asOf?: string; rating?: string; conviction?: number | null; horizon?: string; fairValue?: number; summary?: string; thesis?: string;
   analystConsensus?: { mean: number | null; low: number | null; high: number | null; analysts: number | null; source: string | null; date: string | null };
   bullCase?: string[]; bearCase?: string[]; risks?: string[]; catalysts?: Array<{ event: string; date: string | null }>;
-  positionAction?: { action: string; rationale: string }; earnings?: { nextDate: string | null; lastQuarter: string | null };
+  positionAction?: { action: string; rationale: string; amountUsd?: number | null; shares?: number | null; moves?: Move[] }; earnings?: { nextDate: string | null; lastQuarter: string | null };
   sources?: Array<{ title: string; url: string; date: string | null }>; zonesDerived?: boolean;
 };
 
@@ -187,7 +188,13 @@ function Research({ item }: { item: Item; state: AppState }) {
           </div>
           <span className="faint">{dateTime(current.createdAt)} · {researcher(current) || current.source}{priceThen ? ` · price then ${price(priceThen)}` : ""}</span>
         </div>
-        {payload.positionAction?.action && current.source !== "legacy" && <div className="notice ai"><b>{ACTION_LABEL[payload.positionAction.action] || payload.positionAction.action}</b> — {payload.positionAction.rationale}</div>}
+        {payload.positionAction?.action && current.source !== "legacy" && (
+          <div className="notice ai">
+            <b>{ACTION_LABEL[payload.positionAction.action] || payload.positionAction.action}</b>
+            {payload.positionAction.amountUsd ? <b className="num"> {money(payload.positionAction.amountUsd, 0)}{payload.positionAction.shares ? ` (≈ ${+Number(payload.positionAction.shares).toFixed(2)} sh)` : ""}</b> : null} — {payload.positionAction.rationale}
+            <Moves moves={payload.positionAction.moves} />
+          </div>
+        )}
         <div className="prose"><p>{current.summary}</p>{payload.thesis && payload.thesis.split(/\n+/).map((paragraph, i) => <p key={i} className="muted">{paragraph}</p>)}</div>
         <div className="grid2">{list("Bull case", payload.bullCase)}{list("Bear case", payload.bearCase)}</div>
         <div className="grid2">

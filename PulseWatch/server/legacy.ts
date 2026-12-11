@@ -46,7 +46,7 @@ export function importLegacy(file = config.legacySeed, force = false) {
         idealBuy: Number(row.ideal_buy), idealSell: Number(row.ideal_sell), maxWorthPaying: Number(row.max_worth_paying),
         sector: "", industry: "", summary: String(row.summary || ""), thesis: "",
         bullCase: [], bearCase: [], risks: parse(row.risks_json) as string[], catalysts: (parse(row.catalysts_json) as string[]).map(event => ({ event, date: null })),
-        positionAction: { action: "watch", rationale: "" }, earnings: { nextDate: null, lastQuarter: null }, sources,
+        positionAction: { action: "watch", rationale: "", amountUsd: null, shares: null, moves: [] }, earnings: { nextDate: null, lastQuarter: null }, sources,
       }, { jobId: null, model: "PulseWatch v1 daily valuation research", source: "legacy", createdAt });
       research += 1;
     }

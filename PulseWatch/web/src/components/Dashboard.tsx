@@ -159,7 +159,7 @@ function SyncIndicator({ state, connected, now }: { state: AppState; connected: 
 
 // ───────────────────────────── KPI cards ─────────────────────────────
 
-export function Kpis({ state, theme }: { state: AppState; theme: string }) {
+export function Kpis({ state, theme, onCash }: { state: AppState; theme: string; onCash: () => void }) {
   const s = state.summary;
   const [range, setRange] = usePersistentState<PortfolioRange>("pw.kpiRange", "3M");
   const history = usePortfolioHistory(range, Math.floor(state.generatedAt / 300_000));
@@ -174,11 +174,15 @@ export function Kpis({ state, theme }: { state: AppState; theme: string }) {
       <div className="kpis">
         <div className="card kpi hero">
           <div>
-            <div className="kpi-label"><Icon name="wallet" size={15} /> Portfolio value <InfoTip title="Portfolio value" text={<>Current market value of everything you hold: shares × latest price, summed over all holdings. Symbols without a quote are counted at cost.{"\n\n"}<b>Base value</b> is your cost basis: what you paid for the shares you still hold, including commissions.{"\n\n"}<b>EUR value</b> converts the live USD value at the ECB euro reference rate. ECB publishes it once per working day at about 16:00 CET; PulseWatch picks the new rate up automatically.</>} /></div>
-            <div className="kpi-value num"><Flash value={s.marketValue}>{money(s.marketValue)}</Flash></div>
-            <EurValue usd={s.marketValue} fx={s.fx} />
+            <div className="kpi-label"><Icon name="wallet" size={15} /> Portfolio value <InfoTip title="Portfolio value" text={<>Holdings + cash in the brokerage account. Holdings = shares × latest price, summed over all positions (symbols without a quote are counted at cost).{"\n\n"}<b>Cash</b> is kept as a ledger: deposits, withdrawals, buys paid from cash and sales kept as cash. Click it to record a change or set the balance. CSV imports never change it.{"\n\n"}<b>Base value</b> is your cost basis: what you paid for the shares you still hold, including commissions.{"\n\n"}<b>EUR value</b> converts the live USD value at the ECB euro reference rate. ECB publishes it once per working day at about 16:00 CET; PulseWatch picks the new rate up automatically.</>} /></div>
+            <div className="kpi-value num"><Flash value={s.totalValue}>{money(s.totalValue)}</Flash></div>
+            <EurValue usd={s.totalValue} fx={s.fx} />
           </div>
           <div className="kpi-sub">
+            <span>Holdings <b className="num">{money(s.marketValue, 0)}</b></span>
+            <button className="kpi-cash" onClick={onCash} title="Cash in the brokerage account: record a deposit / withdrawal or set the balance">
+              Cash <b className={`num ${s.cash < 0 ? "down" : ""}`}><Flash value={s.cash}>{money(s.cash, 0)}</Flash></b>{s.totalValue > 0 && <span className="faint"> ({s.cashWeight.toFixed(1)}%)</span>} <Icon name="edit" size={12} />
+            </button>
             <span>Base value <b className="num">{money(s.costBasis)}</b></span>
             <span>{s.holdings} holdings · {s.watching} watching</span>
             {s.unpriced > 0 && <span className="pill warn">{s.unpriced} unpriced</span>}
@@ -216,7 +220,7 @@ export function Kpis({ state, theme }: { state: AppState; theme: string }) {
           </div>
           <div className="kpi-sub">
             {extActive ? <span className={`pill ${tone(s.extChangePct)}`}>{pct(s.extChangePct)}</span> : <span>{phase === "regular" ? "Regular session in progress" : "No extended-hours trades yet"}</span>}
-            {extActive && <span>Implied value <b className="num">{money(s.marketValue + s.extChange, 0)}</b></span>}
+            {extActive && <span>Implied value <b className="num">{money(s.totalValue + s.extChange, 0)}</b></span>}
           </div>
         </div>
         <div className="card kpi">
